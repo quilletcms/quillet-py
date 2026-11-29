@@ -12,6 +12,7 @@ import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from urllib.parse import quote_plus
 
 from quilletcms._core.body import ASSET_ID_PATTERN
@@ -30,11 +31,18 @@ class Upstream:
 
 @dataclass(frozen=True)
 class Answer:
-    """What to answer the reader with; the upstream body follows only when `send_body`."""
+    """What to answer the reader with; the upstream body follows only when `send_body`.
+
+    `headers` is read-only, since one `Answer` (such as `BAD_GATEWAY`) is shared by every
+    thread; an adapter copies it into its framework's response.
+    """
 
     status: int
-    headers: dict[str, str]
+    headers: Mapping[str, str]
     send_body: bool
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "headers", MappingProxyType(dict(self.headers)))
 
 
 # The serving headers a reader is allowed to see (spec §5.3 of the JS SDK).
@@ -99,7 +107,13 @@ def plan_request(
     if pairs:
         url = f"{url}?{'&'.join(pairs)}"
     incoming = _lower(headers)
-    out = {"authorization": basic_auth(config.key_id, config.key_secret)}
+    out = {
+        "authorization": basic_auth(config.key_id, config.key_secret),
+        # `httpx` asks for gzip by default, and the raw bytes are forwarded without a
+        # Content-Encoding: a compressed body would reach the reader corrupted, and
+        # byte ranges would count compressed bytes.
+        "accept-encoding": "identity",
+    }
     for name in _REQUEST_HEADERS:
         if name in incoming:
             out[name] = incoming[name]

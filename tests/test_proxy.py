@@ -66,6 +66,7 @@ def test_fetches_the_bytes_route_with_the_key_forwarding_w_f_range_and_if_none_m
     token = base64.b64encode(b"app_test:s3cret").decode()
     assert plan.headers == {
         "authorization": f"Basic {token}",
+        "accept-encoding": "identity",
         "range": "bytes=0-1",
         "if-none-match": '"sha"',
     }
@@ -203,6 +204,15 @@ def test_hides_401_403_and_404_behind_a_bare_404(status: int) -> None:
 
 def test_bad_gateway_is_a_bare_502() -> None:
     assert Answer(502, {"cache-control": "no-store"}, False) == BAD_GATEWAY
+
+
+def test_an_answers_headers_cannot_be_changed() -> None:
+    with pytest.raises(TypeError):
+        BAD_GATEWAY.headers["cache-control"] = "public"  # type: ignore[index]
+    assert BAD_GATEWAY.headers["cache-control"] == "no-store"
+    answer = plan_response(CONFIG, "GET", ID, 200, SERVING)
+    with pytest.raises(TypeError):
+        answer.headers["x-extra"] = "1"  # type: ignore[index]
 
 
 def test_answers_502_for_any_other_status_and_logs_each_status_once(

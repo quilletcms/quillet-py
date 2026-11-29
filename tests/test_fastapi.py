@@ -1,21 +1,15 @@
 import threading
-import warnings
 from collections.abc import AsyncIterator, Callable, Iterator
 
+import anyio
 import httpx
 import pytest
 from fastapi import FastAPI
 from starlette.applications import Starlette
-from starlette.exceptions import StarletteDeprecationWarning
+from starlette.requests import ClientDisconnect
 from starlette.routing import Route
-from starlette.types import ASGIApp
-
-with warnings.catch_warnings():
-    # Starlette would rather drive its test client with `httpx2`; `httpx` still works.
-    warnings.filterwarnings(
-        "ignore", "Using `httpx` with `starlette.testclient`", StarletteDeprecationWarning
-    )
-    from starlette.testclient import TestClient
+from starlette.testclient import TestClient
+from starlette.types import ASGIApp, Message, Scope
 
 from quilletcms import AsyncQuillet, Config, Quillet
 from quilletcms.fastapi import asset_route
@@ -112,6 +106,14 @@ def test_a_range_request_answers_206_with_the_bytes_and_content_range(
     assert call.headers["authorization"].startswith("Basic ")
 
 
+def test_asks_the_cms_for_uncompressed_bytes(
+    serve: Callable[[Handler], tuple[TestClient, Recorder]],
+) -> None:
+    client, recorder = serve(lambda _: httpx.Response(200, stream=Chunks(b"x")))
+    assert client.get(f"/media/{ID}", headers={"accept-encoding": "gzip"}).status_code == 200
+    assert recorder.calls[0].headers["accept-encoding"] == "identity"
+
+
 def test_a_private_files_upstream_403_answers_404(
     serve: Callable[[Handler], tuple[TestClient, Recorder]],
 ) -> None:
@@ -191,3 +193,90 @@ def test_closes_the_upstream_when_the_reader_goes_away_early(
 def test_refuses_the_sync_client() -> None:
     with Quillet.from_config(CONFIG) as q, pytest.raises(TypeError, match="AsyncQuillet"):
         asset_route(q)  # type: ignore[arg-type]
+
+
+class Broken(Chunks):
+    """An upstream body whose connection fails after the first chunk."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        self.pulled += 1
+        yield self.chunks[0]
+        raise httpx.ReadError("connection reset")
+
+
+def http_scope(spec_version: str) -> Scope:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": f"/media/{ID}",
+        "raw_path": f"/media/{ID}".encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [],
+        "server": ("site.test", 80),
+        "client": ("reader.test", 1234),
+    }
+
+
+@pytest.fixture(params=[starlette_app, fastapi_app], ids=["starlette", "fastapi"])
+async def asgi(request: pytest.FixtureRequest) -> AsyncIterator[Callable[[Chunks], ASGIApp]]:
+    """`asgi(body)`: the route as a bare ASGI app, its upstream answering 200 with `body`."""
+    build: Callable[[AsyncQuillet], ASGIApp] = request.param
+    opened: list[httpx.AsyncClient] = []
+
+    def make(body: Chunks) -> ASGIApp:
+        http = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=body))
+        )
+        opened.append(http)
+        return build(AsyncQuillet.from_config(CONFIG, http_client=http, cache=None))
+
+    yield make
+    for http in opened:
+        await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_closes_the_upstream_when_sending_to_the_reader_fails_under_asgi_2_4(
+    asgi: Callable[[Chunks], ASGIApp],
+) -> None:
+    body = Chunks(b"one-", b"two-", b"three")
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        await anyio.sleep_forever()
+        raise AssertionError("unreachable")
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+        if message["type"] == "http.response.body" and message.get("body"):
+            raise OSError("reader went away")
+
+    with anyio.fail_after(2), pytest.raises(ClientDisconnect):
+        await asgi(body)(http_scope("2.4"), receive, send)
+    assert [m.get("body") for m in sent if m["type"] == "http.response.body"] == [b"one-"]
+    assert body.closed.is_set()
+    assert not body.exhausted
+
+
+@pytest.mark.anyio
+async def test_closes_the_upstream_when_it_fails_mid_body(
+    asgi: Callable[[Chunks], ASGIApp],
+) -> None:
+    body = Broken(b"one-")
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        await anyio.sleep_forever()
+        raise AssertionError("unreachable")
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    with anyio.fail_after(2), pytest.raises(httpx.ReadError):
+        await asgi(body)(http_scope("2.3"), receive, send)
+    assert [m.get("body") for m in sent if m["type"] == "http.response.body"] == [b"one-"]
+    assert body.closed.is_set()

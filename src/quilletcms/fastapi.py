@@ -27,7 +27,7 @@ from quilletcms.proxy import BAD_GATEWAY, Answer, plan_request, plan_response
 
 
 def _bare(answer: Answer) -> Response:
-    return Response(status_code=answer.status, headers=answer.headers)
+    return Response(status_code=answer.status, headers=dict(answer.headers))
 
 
 class _Proxied(StreamingResponse):
@@ -35,7 +35,7 @@ class _Proxied(StreamingResponse):
     the body finished, the reader gone, or an error."""
 
     def __init__(self, answer: Answer, body: AsyncIterator[bytes], upstream: AsyncExitStack):
-        super().__init__(body, status_code=answer.status, headers=answer.headers)
+        super().__init__(body, status_code=answer.status, headers=dict(answer.headers))
         self._upstream = upstream
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -49,7 +49,9 @@ class _Proxied(StreamingResponse):
 
 def asset_route(client: AsyncQuillet) -> Callable[[Request], Awaitable[Response]]:
     """An endpoint that streams the asset named by the route's `asset_id` path parameter
-    from Quillet, authenticated with the client's delivery key. It needs an `AsyncQuillet`."""
+    from Quillet, authenticated with the client's delivery key. It needs an `AsyncQuillet`.
+
+    Registered with `methods=["GET", "HEAD"]`, other methods get the router's own 405."""
     if not isinstance(client, AsyncQuillet):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise TypeError(
             f"asset_route needs an AsyncQuillet, not {type(client).__name__}; "

@@ -189,6 +189,7 @@ project with search turned off answers **404**, which arrives as a `NotFoundErro
 copy = q.lake("site", locale="uk-UA", vars={"name": "Ada"})
 copy.fields["done"]  # "Готово"
 copy.fields["errors"]["card-declined"]  # "Картку відхилено"
+copy.fields["page"]["home"]["title"]  # "Вітаємо, Ada!"
 copy.meta.fields["errors.card-declined"]  # LakeFieldMeta(key='errors/card-declined', ...)
 
 errors = copy.fields["errors"]  # a branch is a plain dict: hand it to the template that shows it

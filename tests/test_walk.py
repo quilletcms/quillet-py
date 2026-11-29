@@ -1,3 +1,6 @@
+import asyncio
+import gc
+import logging
 import threading
 import time
 import warnings
@@ -7,9 +10,11 @@ from urllib.parse import unquote
 import httpx
 import pytest
 
-from quilletcms import NotFoundError, QuilletError, WalkEntry
+from quilletcms import AsyncQuillet, NotFoundError, QuilletError, WalkEntry
 from tests.conftest import MakeClient, collect
 from tests.helpers import fixture, json_response
+
+pytestmark = pytest.mark.anyio
 
 DOCUMENT = fixture("document.json")
 LISTING = fixture("listing.json")
@@ -23,6 +28,10 @@ def key_of(request: httpx.Request) -> str:
 
 def is_list(request: httpx.Request) -> bool:
     return request.url.path.endswith("/list")
+
+
+def key_of_or_none(request: httpx.Request) -> str | None:
+    return None if is_list(request) else key_of(request)
 
 
 def doc_for(key: str) -> dict[str, Any]:
@@ -44,49 +53,35 @@ def keys(entries: list[WalkEntry]) -> list[str]:
     return [e.item.key for e in entries]
 
 
-def test_yields_every_item_with_its_document_in_listing_order(make_client: MakeClient):
+async def test_yields_every_item_with_its_document_in_listing_order(make_client: MakeClient):
     # The first document answers last and the last answers first.
     delays = {"docs/intro": 0.06, "docs/guides/start": 0.03, "docs/reference/api": 0.0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if is_list(request):
-            return json_response(LISTING)
-        time.sleep(delays[key_of(request)])
-        return json_response(doc_for(key_of(request)))
-
-    h = make_client(handler)
-    entries = collect(h.client.walk("docs/", concurrency=3))
+    h = make_client(
+        plain, latency=lambda request: 0 if is_list(request) else delays[key_of(request)]
+    )
+    entries = await collect(h.client.walk("docs/", concurrency=3))
     assert keys(entries) == KEYS
     assert all(e.document.key == e.item.key for e in entries)
 
 
-def test_never_more_than_concurrency_requests_in_flight(make_client: MakeClient):
-    lock = threading.Lock()
-    state = {"in_flight": 0, "peak": 0}
-
+async def test_never_more_than_concurrency_requests_in_flight(make_client: MakeClient):
     def handler(request: httpx.Request) -> httpx.Response:
         if is_list(request):
             return json_response(listing_of(12))
-        with lock:
-            state["in_flight"] += 1
-            state["peak"] = max(state["peak"], state["in_flight"])
-        time.sleep(0.01)
-        with lock:
-            state["in_flight"] -= 1
         return json_response(doc_for(key_of(request)))
 
-    h = make_client(handler)
-    entries = collect(h.client.walk("docs/", concurrency=2))
+    h = make_client(handler, latency=lambda request: 0.01)
+    entries = await collect(h.client.walk("docs/", concurrency=2))
     assert keys(entries) == [f"docs/page-{i}" for i in range(12)]
-    assert state["peak"] <= 2
+    assert h.peak <= 2
 
 
-def test_a_concurrency_below_one_still_walks(make_client: MakeClient):
+async def test_a_concurrency_below_one_still_walks(make_client: MakeClient):
     h = make_client(plain)
-    assert keys(collect(h.client.walk("docs/", concurrency=0))) == KEYS
+    assert keys(await collect(h.client.walk("docs/", concurrency=0))) == KEYS
 
 
-def test_an_error_surfaces_at_its_own_entry(make_client: MakeClient):
+async def test_an_error_surfaces_at_its_own_entry(make_client: MakeClient):
     def handler(request: httpx.Request) -> httpx.Response:
         if is_list(request):
             return json_response(LISTING)
@@ -97,14 +92,14 @@ def test_an_error_surfaces_at_its_own_entry(make_client: MakeClient):
     h = make_client(handler)
     seen: list[WalkEntry] = []
     with pytest.raises(NotFoundError):
-        collect(h.client.walk("docs/"), into=seen)
+        await collect(h.client.walk("docs/"), into=seen)
     assert keys(seen) == ["docs/intro"]
 
 
-def test_a_bad_prefix_is_refused_with_zero_requests(make_client: MakeClient):
+async def test_a_bad_prefix_is_refused_with_zero_requests(make_client: MakeClient):
     h = make_client(plain)
     with pytest.raises(QuilletError) as err:
-        collect(h.client.walk("docs"))
+        await collect(h.client.walk("docs"))
     assert err.value.code == "invalid_prefix"
     assert h.calls == []
 
@@ -135,25 +130,25 @@ def listed(calls: list[httpx.Request]) -> list[str | None]:
     return [c.url.params.get("prefix") for c in calls if is_list(c)]
 
 
-def test_an_unbounded_walk_follows_a_folder_ten_levels_down(make_client: MakeClient):
+async def test_an_unbounded_walk_follows_a_folder_ten_levels_down(make_client: MakeClient):
     h = make_client(deep)
-    entries = collect(h.client.walk("docs/"))
+    entries = await collect(h.client.walk("docs/"))
     assert keys(entries) == ["docs/intro", f"{DEEP}k"]
     assert listed(h.calls) == ["docs/", DEEP]
     assert [c.url.params.get("depth") for c in h.calls if is_list(c)] == ["10", "10"]
 
 
-def test_a_walk_told_a_depth_lists_once(make_client: MakeClient):
+async def test_a_walk_told_a_depth_lists_once(make_client: MakeClient):
     h = make_client(deep)
-    entries = collect(h.client.walk("docs/", depth=2))
+    entries = await collect(h.client.walk("docs/", depth=2))
     assert keys(entries) == ["docs/intro"]
     assert listed(h.calls) == ["docs/"]
     assert h.calls[0].url.params["depth"] == "2"
 
 
-def test_list_options_and_refs_reach_every_request(make_client: MakeClient):
+async def test_list_options_and_refs_reach_every_request(make_client: MakeClient):
     h = make_client(plain, cache_ttl=60)
-    collect(h.client.walk("docs/", preview="qp_abc.def", locale="de-DE", tags=["a"], refs=1))
+    await collect(h.client.walk("docs/", preview="qp_abc.def", locale="de-DE", tags=["a"], refs=1))
     assert len(h.calls) == 4
     assert all(c.url.params["preview"] == "qp_abc.def" for c in h.calls)
     assert all(c.url.params["locale"] == "de-DE" for c in h.calls)
@@ -161,18 +156,20 @@ def test_list_options_and_refs_reach_every_request(make_client: MakeClient):
     assert all(c.url.params["refs"] == "1" for c in h.calls if not is_list(c))
 
 
-def test_vars_are_applied_to_every_document(make_client: MakeClient):
+async def test_vars_are_applied_to_every_document(make_client: MakeClient):
     h = make_client(plain)
-    entries = collect(h.client.walk("docs/", vars={"user": {"name": "X"}}))
+    entries = await collect(h.client.walk("docs/", vars={"user": {"name": "X"}}))
     assert [e.document.content["title"] for e in entries] == ["Hallo X"] * 3
-    missing = collect(h.client.walk("docs/", vars={}, missing="empty"))
+    missing = await collect(h.client.walk("docs/", vars={}, missing="empty"))
     assert [e.document.content["title"] for e in missing] == ["Hallo "] * 3
 
 
 # --- abandoning a walk (sync only) ----------------------------------------------------
 
 
+@pytest.mark.parametrize("flavour", ["sync"])
 @pytest.mark.parametrize("fail_later", [False, True])
+@pytest.mark.usefixtures("anyio_backend")  # `make_client` is an async fixture
 def test_sync_closing_after_one_entry_leaves_no_threads_or_warnings(
     make_client: MakeClient, fail_later: bool
 ):
@@ -196,3 +193,49 @@ def test_sync_closing_after_one_entry_leaves_no_threads_or_warnings(
     assert caught == []
     # Nothing past the first entry and the ones already started was fetched.
     assert len([c for c in h.calls if not is_list(c)]) <= 4
+
+
+# --- abandoning a walk (async only) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("flavour", ["async"])
+@pytest.mark.parametrize("fail_later", [False, True])
+async def test_async_closing_after_one_entry_leaves_no_tasks_or_unretrieved_errors(
+    make_client: MakeClient, fail_later: bool, caplog: pytest.LogCaptureFixture
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if is_list(request):
+            return json_response(listing_of(10))
+        if fail_later and key_of(request) != "docs/page-0":
+            return json_response({"error": "not_found"}, 404)
+        return json_response(doc_for(key_of(request)))
+
+    # The first document answers last, so the failures are in before it is taken.
+    h = make_client(
+        handler, latency=lambda request: 0.01 if key_of_or_none(request) == "docs/page-0" else 0
+    )
+    assert isinstance(h.client, AsyncQuillet)
+    # The test's own task, and the task anyio's runner holds it from.
+    before = asyncio.all_tasks()
+    assert asyncio.current_task() in before
+    # anyio's runner keeps the loop's error reports to itself; asyncio's default
+    # handler logs them, as it would in an application.
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda loop, context: loop.default_exception_handler(context))
+    try:
+        with caplog.at_level(logging.ERROR, logger="asyncio"):
+            walk = h.client.walk("docs/", concurrency=3)
+            first = await anext(walk)
+            assert len(asyncio.all_tasks()) > len(before)
+            await walk.aclose()  # pyright: ignore[reportAttributeAccessIssue]
+            assert asyncio.all_tasks() == before
+            gc.collect()
+            await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous)
+    assert first.item.key == "docs/page-0"
+    assert not [r for r in caplog.records if "never retrieved" in r.getMessage()]
+    # The first three were answered; the fourth, started as the first was taken, was
+    # cancelled before it could send.
+    assert len([c for c in h.calls if not is_list(c)]) == 3

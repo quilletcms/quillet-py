@@ -1,5 +1,7 @@
 import base64
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,7 @@ import httpx
 import pytest
 
 from quilletcms import (
+    AsyncQuillet,
     MissingVariableError,
     NetworkError,
     NotFoundError,
@@ -18,8 +21,10 @@ from quilletcms import (
     ResponseCache,
     UnauthorizedError,
 )
-from tests.conftest import API, BASE, SECRET, MakeClient, run
+from tests.conftest import API, BASE, SECRET, MakeClient, close, run, streamed
 from tests.helpers import fixture, json_response
+
+pytestmark = pytest.mark.anyio
 
 DOCUMENT = fixture("document.json")
 LISTING = fixture("listing.json")
@@ -75,9 +80,11 @@ def sequence(*responses: httpx.Response):
 # --- URLs and headers ---------------------------------------------------------------
 
 
-def test_get_requests_the_content_route_with_auth_accept_locale_and_refs(make_client: MakeClient):
+async def test_get_requests_the_content_route_with_auth_accept_locale_and_refs(
+    make_client: MakeClient,
+):
     h = make_client(answer, locale="en-US")
-    doc = run(h.client.get, "landing/hero", locale="de-DE")
+    doc = await run(h.client.get, "landing/hero", locale="de-DE")
     request = h.calls[0]
     assert str(request.url) == f"{BASE}/content/landing/hero?locale=de-DE&refs=3"
     token = base64.b64encode(b"app_1:s3cr3t").decode()
@@ -87,71 +94,71 @@ def test_get_requests_the_content_route_with_auth_accept_locale_and_refs(make_cl
     assert doc.key == "landing/hero"
 
 
-def test_get_defaults_locale_and_refs_from_config(make_client: MakeClient):
+async def test_get_defaults_locale_and_refs_from_config(make_client: MakeClient):
     h = make_client(answer, locale="uk-UA", refs=1)
-    run(h.client.get, "landing/hero")
-    run(h.client.get, "landing/hero", refs=0)
+    await run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero", refs=0)
     assert str(h.calls[0].url) == f"{BASE}/content/landing/hero?locale=uk-UA&refs=1"
     assert str(h.calls[1].url) == f"{BASE}/content/landing/hero?locale=uk-UA&refs=0"
 
 
-def test_get_sends_at_and_preview(make_client: MakeClient):
+async def test_get_sends_at_and_preview(make_client: MakeClient):
     h = make_client(answer)
-    run(h.client.get, "landing/hero", at="2026-03-15T00:00:00.000Z", preview="qp_abc.def")
+    await run(h.client.get, "landing/hero", at="2026-03-15T00:00:00.000Z", preview="qp_abc.def")
     assert str(h.calls[0].url) == (
         f"{BASE}/content/landing/hero?at=2026-03-15T00%3A00%3A00.000Z&preview=qp_abc.def&refs=3"
     )
 
 
-def test_an_aware_at_is_sent_as_its_utc_instant(make_client: MakeClient):
+async def test_an_aware_at_is_sent_as_its_utc_instant(make_client: MakeClient):
     h = make_client(answer)
     plus_two = timezone(timedelta(hours=2))
-    run(h.client.get, "landing/hero", at=datetime(2026, 3, 15, 2, 0, tzinfo=plus_two))
-    run(h.client.list, "docs/", at=datetime(2026, 3, 15, 0, 0, tzinfo=UTC))
+    await run(h.client.get, "landing/hero", at=datetime(2026, 3, 15, 2, 0, tzinfo=plus_two))
+    await run(h.client.list, "docs/", at=datetime(2026, 3, 15, 0, 0, tzinfo=UTC))
     assert "at=2026-03-15T00%3A00%3A00.000Z" in str(h.calls[0].url)
     assert "at=2026-03-15T00%3A00%3A00.000Z" in str(h.calls[1].url)
 
 
-def test_a_naive_at_is_refused_before_any_request(make_client: MakeClient):
+async def test_a_naive_at_is_refused_before_any_request(make_client: MakeClient):
     h = make_client(answer)
     with pytest.raises(ValueError, match="at must be timezone-aware"):
-        run(h.client.get, "landing/hero", at=datetime(2026, 3, 15))
+        await run(h.client.get, "landing/hero", at=datetime(2026, 3, 15))
     with pytest.raises(ValueError, match="at must be timezone-aware"):
-        run(h.client.list, "docs/", at=datetime(2026, 3, 15))
+        await run(h.client.list, "docs/", at=datetime(2026, 3, 15))
     assert h.calls == []
 
 
-def test_list_requests_prefix_locale_depth_and_tags(make_client: MakeClient):
+async def test_list_requests_prefix_locale_depth_and_tags(make_client: MakeClient):
     h = make_client(answer)
-    got = run(h.client.list, "docs/", depth=2, tags=["a", "b"], locale="en-US")
+    got = await run(h.client.list, "docs/", depth=2, tags=["a", "b"], locale="en-US")
     assert str(h.calls[0].url) == f"{BASE}/list?prefix=docs%2F&locale=en-US&depth=2&tags=a%2Cb"
     assert len(got.items) == 3
     assert got.folders[0].path == "docs/guides/"
 
 
-def test_list_sends_at_and_preview(make_client: MakeClient):
+async def test_list_sends_at_and_preview(make_client: MakeClient):
     h = make_client(answer)
-    run(h.client.list, "docs/", at="2026-03-15T00:00:00.000Z", preview="qp_abc.def")
+    await run(h.client.list, "docs/", at="2026-03-15T00:00:00.000Z", preview="qp_abc.def")
     assert str(h.calls[0].url) == (
         f"{BASE}/list?prefix=docs%2F&at=2026-03-15T00%3A00%3A00.000Z&preview=qp_abc.def"
     )
 
 
-def test_list_of_the_whole_environment_sends_no_prefix(make_client: MakeClient):
+async def test_list_of_the_whole_environment_sends_no_prefix(make_client: MakeClient):
     h = make_client(answer)
-    run(h.client.list)
+    await run(h.client.list)
     assert str(h.calls[0].url) == f"{BASE}/list"
 
 
-def test_list_of_the_singletons_folder(make_client: MakeClient):
+async def test_list_of_the_singletons_folder(make_client: MakeClient):
     h = make_client(answer)
-    run(h.client.list, "_singletons/")
+    await run(h.client.list, "_singletons/")
     assert h.calls[0].url.params["prefix"] == "_singletons/"
 
 
-def test_search_sends_every_parameter_that_changes_the_answer(make_client: MakeClient):
+async def test_search_sends_every_parameter_that_changes_the_answer(make_client: MakeClient):
     h = make_client(answer, locale="en-US")
-    got = run(
+    got = await run(
         h.client.search,
         "promotion",
         locale="de-DE",
@@ -167,43 +174,45 @@ def test_search_sends_every_parameter_that_changes_the_answer(make_client: MakeC
     assert got.meta.q == "promotion"
 
 
-def test_search_falls_back_to_the_configured_locale_and_sends_nothing_else(
+async def test_search_falls_back_to_the_configured_locale_and_sends_nothing_else(
     make_client: MakeClient,
 ):
     h = make_client(answer, locale="en-US")
-    run(h.client.search, "promotion")
+    await run(h.client.search, "promotion")
     assert str(h.calls[0].url) == f"{BASE}/search?q=promotion&locale=en-US"
 
 
-def test_lake_requests_the_lake_route_with_the_locale_and_nothing_else(make_client: MakeClient):
+async def test_lake_requests_the_lake_route_with_the_locale_and_nothing_else(
+    make_client: MakeClient,
+):
     h = make_client(answer, locale="en-US")
-    run(h.client.lake, "checkout-errors", locale="uk-UA")
-    run(h.client.lake, "checkout-errors")
+    await run(h.client.lake, "checkout-errors", locale="uk-UA")
+    await run(h.client.lake, "checkout-errors")
     assert str(h.calls[0].url) == f"{BASE}/lake/checkout-errors?locale=uk-UA"
     assert str(h.calls[1].url) == f"{BASE}/lake/checkout-errors?locale=en-US"
     assert h.calls[0].headers["authorization"].startswith("Basic ")
     plain = make_client(answer)
-    run(plain.client.lake, "checkout.v2")
+    await run(plain.client.lake, "checkout.v2")
     assert str(plain.calls[0].url) == f"{BASE}/lake/checkout.v2"
 
 
 # --- grammar --------------------------------------------------------------------------
 
 
-def test_grammar_errors_are_raised_with_zero_requests(make_client: MakeClient):
+async def test_grammar_errors_are_raised_with_zero_requests(make_client: MakeClient):
     h = make_client(answer)
     with pytest.raises(QuilletError) as bad_key:
-        run(h.client.get, "Bad Key")
+        await run(h.client.get, "Bad Key")
     with pytest.raises(QuilletError) as bad_list:
-        run(h.client.list, "docs")
+        await run(h.client.list, "docs")
     with pytest.raises(QuilletError) as bad_search:
-        run(h.client.search, "promotion", prefix="docs")
+        await run(h.client.search, "promotion", prefix="docs")
     with pytest.raises(QuilletError) as bad_lake:
-        run(h.client.lake, "checkout/errors")
+        await run(h.client.lake, "checkout/errors")
     with pytest.raises(QuilletError) as lake_key:
-        run(h.client.lake, "_lakes/checkout-errors")
+        await run(h.client.lake, "_lakes/checkout-errors")
     with pytest.raises(QuilletError) as bad_tree:
-        run(h.client.tree, "docs")
+        await run(h.client.tree, "docs")
     assert bad_key.value.code == "invalid_key"
     assert bad_list.value.code == "invalid_prefix"
     assert bad_search.value.code == "invalid_prefix"
@@ -216,119 +225,121 @@ def test_grammar_errors_are_raised_with_zero_requests(make_client: MakeClient):
 # --- the store ------------------------------------------------------------------------
 
 
-def test_sends_if_none_match_on_the_second_read_and_answers_a_304_from_the_store(
+async def test_sends_if_none_match_on_the_second_read_and_answers_a_304_from_the_store(
     make_client: MakeClient,
 ):
     h = make_client(revalidating)
-    first = run(h.client.get, "landing/hero")
-    second = run(h.client.get, "landing/hero")
+    first = await run(h.client.get, "landing/hero")
+    second = await run(h.client.get, "landing/hero")
     assert "if-none-match" not in h.calls[0].headers
     assert h.calls[1].headers["if-none-match"] == 'W/"1"'
     assert second == first
 
 
-def test_a_lake_304_answers_from_the_store(make_client: MakeClient):
+async def test_a_lake_304_answers_from_the_store(make_client: MakeClient):
     h = make_client(revalidating)
-    first = run(h.client.lake, "checkout-errors")
-    second = run(h.client.lake, "checkout-errors")
+    first = await run(h.client.lake, "checkout-errors")
+    second = await run(h.client.lake, "checkout-errors")
     assert h.calls[1].headers["if-none-match"] == 'W/"1"'
     assert second == first
 
 
-def test_answers_from_the_store_without_a_request_inside_the_ttl(make_client: MakeClient):
+async def test_answers_from_the_store_without_a_request_inside_the_ttl(make_client: MakeClient):
     now = [0.0]
     h = make_client(answer, cache_ttl=60, cache=ResponseCache(1000, lambda: now[0]))
-    run(h.client.get, "landing/hero")
-    run(h.client.get, "landing/hero")
-    run(h.client.lake, "checkout-errors")
-    run(h.client.lake, "checkout-errors")
+    await run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero")
+    await run(h.client.lake, "checkout-errors")
+    await run(h.client.lake, "checkout-errors")
     assert len(h.calls) == 2
     now[0] = 61
-    run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero")
     assert len(h.calls) == 3
     assert h.calls[2].headers["if-none-match"] == 'W/"1"'
 
 
-def test_search_is_stored_under_its_url(make_client: MakeClient):
+async def test_search_is_stored_under_its_url(make_client: MakeClient):
     h = make_client(answer, cache_ttl=600)
-    run(h.client.search, "promotion")
-    run(h.client.search, "promotion")
-    run(h.client.search, "promotion", limit=2)
+    await run(h.client.search, "promotion")
+    await run(h.client.search, "promotion")
+    await run(h.client.search, "promotion", limit=2)
     assert len(h.calls) == 2
 
 
 @pytest.mark.parametrize("option", [{"at": "2026-03-15T00:00:00.000Z"}, {"preview": "qp_abc.def"}])
-def test_at_and_preview_reads_are_never_stored(make_client: MakeClient, option: dict[str, str]):
+async def test_at_and_preview_reads_are_never_stored(
+    make_client: MakeClient, option: dict[str, str]
+):
     h = make_client(answer, cache_ttl=60)
-    run(h.client.get, "landing/hero", **option)
-    run(h.client.get, "landing/hero", **option)
-    run(h.client.list, "docs/", **option)
-    run(h.client.list, "docs/", **option)
+    await run(h.client.get, "landing/hero", **option)
+    await run(h.client.get, "landing/hero", **option)
+    await run(h.client.list, "docs/", **option)
+    await run(h.client.list, "docs/", **option)
     assert len(h.calls) == 4
     assert all("if-none-match" not in c.headers for c in h.calls)
     # Nor did they leave anything behind for a plain read.
-    run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero")
     assert "if-none-match" not in h.calls[4].headers
 
 
-def test_preview_is_carried_through_on_meta(make_client: MakeClient):
+async def test_preview_is_carried_through_on_meta(make_client: MakeClient):
     preview = {**DOCUMENT, "_meta": {**DOCUMENT["_meta"], "preview": True}}
     h = make_client(lambda request: json_response(preview))
-    doc = run(h.client.get, "landing/hero", preview="qp_abc.def")
+    doc = await run(h.client.get, "landing/hero", preview="qp_abc.def")
     assert doc.meta.preview is True
 
 
-def test_cache_none_turns_the_store_off(make_client: MakeClient):
+async def test_cache_none_turns_the_store_off(make_client: MakeClient):
     h = make_client(answer, cache=None, cache_ttl=60)
-    run(h.client.get, "landing/hero")
-    run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero")
     assert len(h.calls) == 2
     assert "if-none-match" not in h.calls[1].headers
     h.client.invalidate("landing/hero")
     h.client.invalidate()
 
 
-def test_invalidate_a_key_drops_that_document_at_every_locale(make_client: MakeClient):
+async def test_invalidate_a_key_drops_that_document_at_every_locale(make_client: MakeClient):
     h = make_client(answer, cache_ttl=600)
-    run(h.client.get, "landing/hero")
-    run(h.client.get, "landing/hero", locale="de-DE")
-    run(h.client.get, "landing/hero-2")
+    await run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero", locale="de-DE")
+    await run(h.client.get, "landing/hero-2")
     h.client.invalidate("landing/hero")
-    run(h.client.get, "landing/hero")
-    run(h.client.get, "landing/hero", locale="de-DE")
-    run(h.client.get, "landing/hero-2")
+    await run(h.client.get, "landing/hero")
+    await run(h.client.get, "landing/hero", locale="de-DE")
+    await run(h.client.get, "landing/hero-2")
     assert len(h.calls) == 5
     h.client.invalidate()
-    run(h.client.get, "landing/hero-2")
+    await run(h.client.get, "landing/hero-2")
     assert len(h.calls) == 6
 
 
-def test_invalidate_any_key_drops_every_lake(make_client: MakeClient):
+async def test_invalidate_any_key_drops_every_lake(make_client: MakeClient):
     h = make_client(answer, cache_ttl=600)
-    run(h.client.lake, "checkout-errors")
-    run(h.client.lake, "checkout-errors", locale="de-DE")
-    run(h.client.get, "landing/hero")
+    await run(h.client.lake, "checkout-errors")
+    await run(h.client.lake, "checkout-errors", locale="de-DE")
+    await run(h.client.get, "landing/hero")
     h.client.invalidate("common/done")
-    run(h.client.lake, "checkout-errors")
-    run(h.client.lake, "checkout-errors", locale="de-DE")
-    run(h.client.get, "landing/hero")
+    await run(h.client.lake, "checkout-errors")
+    await run(h.client.lake, "checkout-errors", locale="de-DE")
+    await run(h.client.get, "landing/hero")
     assert len(h.calls) == 5
     h.client.invalidate("_lakes/checkout-errors")
-    run(h.client.lake, "checkout-errors")
+    await run(h.client.lake, "checkout-errors")
     assert len(h.calls) == 6
     h.client.invalidate()
-    run(h.client.lake, "checkout-errors")
+    await run(h.client.lake, "checkout-errors")
     assert len(h.calls) == 7
 
 
 # --- copies ---------------------------------------------------------------------------
 
 
-def test_a_returned_document_mutated_by_the_caller_does_not_change_the_next_read(
+async def test_a_returned_document_mutated_by_the_caller_does_not_change_the_next_read(
     make_client: MakeClient,
 ):
     h = make_client(answer, cache_ttl=600)
-    first = run(h.client.get, "landing/hero")
+    first = await run(h.client.get, "landing/hero")
     first.meta.refs[0]["key"] = "mutated"
     first.meta.refs.append({"path": "extra", "key": "x", "missing": True})
     first.meta.fallbacks.append("mutated")
@@ -336,7 +347,7 @@ def test_a_returned_document_mutated_by_the_caller_does_not_change_the_next_read
     first.content["image"]["alt"] = "mutated"
     first.content["image"]["variants"]["widths"].append(1)
     first.content["blocks"][0]["body"] = "mutated"
-    second = run(h.client.get, "landing/hero")
+    second = await run(h.client.get, "landing/hero")
     assert len(h.calls) == 1
     assert second.meta.refs == DOCUMENT["_meta"]["refs"]
     assert second.meta.fallbacks == DOCUMENT["_meta"]["fallbacks"]
@@ -346,49 +357,49 @@ def test_a_returned_document_mutated_by_the_caller_does_not_change_the_next_read
     assert second.content["blocks"][0]["body"] == DOCUMENT["content"]["blocks"][0]["body"]
 
 
-def test_a_document_is_not_shared_across_a_304_either(make_client: MakeClient):
+async def test_a_document_is_not_shared_across_a_304_either(make_client: MakeClient):
     h = make_client(revalidating)
-    first = run(h.client.get, "landing/hero")
+    first = await run(h.client.get, "landing/hero")
     first.meta.refs[0]["key"] = "mutated"
     first.content["blocks"][0]["body"] = "mutated"
-    second = run(h.client.get, "landing/hero")
+    second = await run(h.client.get, "landing/hero")
     second.content["image"]["alt"] = "mutated again"
-    third = run(h.client.get, "landing/hero")
+    third = await run(h.client.get, "landing/hero")
     assert len(h.calls) == 3
     assert third.meta.refs == DOCUMENT["_meta"]["refs"]
     assert third.content["blocks"][0]["body"] == DOCUMENT["content"]["blocks"][0]["body"]
     assert third.content["image"]["alt"] == "A hero"
 
 
-def test_a_returned_listing_search_and_lake_mutated_do_not_change_the_next_read(
+async def test_a_returned_listing_search_and_lake_mutated_do_not_change_the_next_read(
     make_client: MakeClient,
 ):
     h = make_client(answer, cache_ttl=600)
-    listing = run(h.client.list, "docs/")
+    listing = await run(h.client.list, "docs/")
     listing.items[0].tags.append("mutated")
     listing.items.clear()
-    run(h.client.search, "promotion").hits.clear()
-    lake = run(h.client.lake, "checkout-errors")
+    (await run(h.client.search, "promotion")).hits.clear()
+    lake = await run(h.client.lake, "checkout-errors")
     lake.fields["done"] = "mutated"
     lake.fields["banner"]["title"] = "mutated"
     del lake.meta.fields["done"]
-    relisted = run(h.client.list, "docs/")
+    relisted = await run(h.client.list, "docs/")
     assert len(relisted.items) == 3
     assert relisted.items[0].tags == ["start"]
-    assert len(run(h.client.search, "promotion").hits) == 1
-    again = run(h.client.lake, "checkout-errors")
+    assert len((await run(h.client.search, "promotion")).hits) == 1
+    again = await run(h.client.lake, "checkout-errors")
     assert again.fields["done"] == LAKE["fields"]["done"]
     assert again.fields["banner"]["title"] == LAKE["fields"]["banner"]["title"]
     assert again.meta.fields["done"].key == "common/done"
     assert len(h.calls) == 3
 
 
-def test_a_returned_tree_mutated_does_not_change_the_next_read(make_client: MakeClient):
+async def test_a_returned_tree_mutated_does_not_change_the_next_read(make_client: MakeClient):
     h = make_client(answer, cache_ttl=600)
-    tree = run(h.client.tree, "docs/")
+    tree = await run(h.client.tree, "docs/")
     tree.items[0].tags.append("mutated")
     tree.items.clear()
-    after = run(h.client.list, "docs/", depth=10)
+    after = await run(h.client.list, "docs/", depth=10)
     assert len(h.calls) == 1
     assert len(after.items) == 3
     assert after.items[0].tags == ["start"]
@@ -397,43 +408,43 @@ def test_a_returned_tree_mutated_does_not_change_the_next_read(make_client: Make
 # --- retries --------------------------------------------------------------------------
 
 
-def test_a_429_then_200_is_retried_once_waiting_the_retry_after(make_client: MakeClient):
+async def test_a_429_then_200_is_retried_once_waiting_the_retry_after(make_client: MakeClient):
     h = make_client(
         sequence(
             json_response({"error": "rate_limited"}, 429, {"retry-after": "2"}),
             json_response(DOCUMENT),
         )
     )
-    doc = run(h.client.get, "landing/hero")
+    doc = await run(h.client.get, "landing/hero")
     assert doc.key == "landing/hero"
     assert len(h.calls) == 2
     assert h.sleeps == [2.0]
 
 
-def test_a_503_three_times_with_two_attempts_raises(make_client: MakeClient):
+async def test_a_503_three_times_with_two_attempts_raises(make_client: MakeClient):
     h = make_client(lambda request: json_response({"error": "unavailable"}, 503), retry_attempts=2)
     with pytest.raises(QuilletError) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert err.value.status == 503
     assert err.value.code == "unavailable"
     assert len(h.calls) == 3
     assert h.sleeps == [0.25, 0.5]
 
 
-def test_a_429_past_the_attempts_raises_rate_limited(make_client: MakeClient):
+async def test_a_429_past_the_attempts_raises_rate_limited(make_client: MakeClient):
     h = make_client(
         lambda request: json_response({"error": "rate_limited"}, 429, {"retry-after": "0"}),
         retry_attempts=1,
     )
     with pytest.raises(RateLimitedError):
-        run(h.client.lake, "checkout-errors")
+        await run(h.client.lake, "checkout-errors")
     assert len(h.calls) == 2
 
 
-def test_a_404_is_not_retried(make_client: MakeClient):
+async def test_a_404_is_not_retried(make_client: MakeClient):
     h = make_client(lambda request: json_response({"error": "not_found", "message": "No."}, 404))
     with pytest.raises(NotFoundError):
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert len(h.calls) == 1
     assert h.sleeps == []
 
@@ -452,13 +463,13 @@ def test_a_404_is_not_retried(make_client: MakeClient):
         (422, QuilletError),
     ],
 )
-def test_each_error_class_by_status_with_the_secret_redacted(
+async def test_each_error_class_by_status_with_the_secret_redacted(
     make_client: MakeClient, status: int, cls: type[QuilletError]
 ):
     envelope = {"error": "oops", "message": f"Key {SECRET} bad", "hint": {"key": SECRET}}
     h = make_client(lambda request: json_response(envelope, status), retry_attempts=0)
     with pytest.raises(cls) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert type(err.value) is cls
     assert err.value.status == status
     assert err.value.code == "oops"
@@ -467,31 +478,31 @@ def test_each_error_class_by_status_with_the_secret_redacted(
     assert SECRET not in repr(err.value.details)
 
 
-def test_a_200_that_is_not_json_is_an_invalid_response(make_client: MakeClient):
+async def test_a_200_that_is_not_json_is_an_invalid_response(make_client: MakeClient):
     h = make_client(lambda request: httpx.Response(200, content=b"<html>"))
     with pytest.raises(QuilletError) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert err.value.code == "invalid_response"
     assert err.value.status == 200
 
 
-def test_an_error_that_is_not_json_keeps_its_status_code(make_client: MakeClient):
+async def test_an_error_that_is_not_json_keeps_its_status_code(make_client: MakeClient):
     h = make_client(lambda request: httpx.Response(502, content=b"<html>"))
     with pytest.raises(QuilletError) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert err.value.code == "http_502"
     assert err.value.status == 502
 
 
-def test_a_304_with_nothing_stored_is_an_error(make_client: MakeClient):
+async def test_a_304_with_nothing_stored_is_an_error(make_client: MakeClient):
     h = make_client(lambda request: httpx.Response(304), cache=None)
     with pytest.raises(QuilletError) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert err.value.code == "http_304"
 
 
 @pytest.mark.parametrize("exc", [httpx.ReadTimeout, httpx.ConnectError])
-def test_a_transport_failure_is_a_network_error_naming_only_the_origin(
+async def test_a_transport_failure_is_a_network_error_naming_only_the_origin(
     make_client: MakeClient, exc: type[httpx.TransportError]
 ):
     def fail(request: httpx.Request) -> httpx.Response:
@@ -499,7 +510,7 @@ def test_a_transport_failure_is_a_network_error_naming_only_the_origin(
 
     h = make_client(fail)
     with pytest.raises(NetworkError) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert str(err.value) == "Could not reach https://cms.example.com"
     assert err.value.code == "network"
     assert isinstance(err.value.__cause__, exc)
@@ -509,18 +520,18 @@ def test_a_transport_failure_is_a_network_error_naming_only_the_origin(
 # --- shaping --------------------------------------------------------------------------
 
 
-def test_assets_in_content_are_converted(make_client: MakeClient):
+async def test_assets_in_content_are_converted(make_client: MakeClient):
     h = make_client(answer)
-    doc = run(h.client.get, "landing/hero")
+    doc = await run(h.client.get, "landing/hero")
     assert doc.content["brochure"]["url"] == f"/media/{PRIVATE_ID}"
     assert doc.content["brochure"]["originUrl"] == DOCUMENT["content"]["brochure"]["url"]
     assert doc.content["image"]["url"] == DOCUMENT["content"]["image"]["url"]
     assert doc.content["secret"]["url"] is None
 
 
-def test_assets_in_lake_fields_are_converted_and_meta_kept(make_client: MakeClient):
+async def test_assets_in_lake_fields_are_converted_and_meta_kept(make_client: MakeClient):
     h = make_client(answer, assets={"proxy_public": True})
-    lake = run(h.client.lake, "checkout-errors")
+    lake = await run(h.client.lake, "checkout-errors")
     assert lake.fields["banner"]["image"]["url"] == f"/media/{PUBLIC_ID}"
     assert lake.fields["banner"]["image"]["originUrl"] == LAKE["fields"]["banner"]["image"]["url"]
     assert lake.fields["expired"] is None
@@ -529,11 +540,11 @@ def test_assets_in_lake_fields_are_converted_and_meta_kept(make_client: MakeClie
     assert lake.meta.fields["expired"].missing is True
 
 
-def test_vars_are_applied_after_the_store(make_client: MakeClient):
+async def test_vars_are_applied_after_the_store(make_client: MakeClient):
     h = make_client(answer, cache_ttl=60)
-    a = run(h.client.get, "landing/hero", vars={"user": {"name": "Iegor"}})
-    b = run(h.client.get, "landing/hero", vars={"user": {"name": "Ada"}})
-    c = run(h.client.get, "landing/hero")
+    a = await run(h.client.get, "landing/hero", vars={"user": {"name": "Iegor"}})
+    b = await run(h.client.get, "landing/hero", vars={"user": {"name": "Ada"}})
+    c = await run(h.client.get, "landing/hero")
     assert len(h.calls) == 1
     assert a.content["title"] == "Hallo Iegor"
     assert b.content["title"] == "Hallo Ada"
@@ -541,20 +552,20 @@ def test_vars_are_applied_after_the_store(make_client: MakeClient):
     assert a.content["brochure"]["url"] == f"/media/{PRIVATE_ID}"
 
 
-def test_get_honours_missing(make_client: MakeClient):
+async def test_get_honours_missing(make_client: MakeClient):
     h = make_client(answer)
     with pytest.raises(MissingVariableError) as err:
-        run(h.client.get, "landing/hero", vars={}, missing="throw")
+        await run(h.client.get, "landing/hero", vars={}, missing="throw")
     assert err.value.key == "landing/hero"
-    emptied = run(h.client.get, "landing/hero", vars={}, missing="empty")
+    emptied = await run(h.client.get, "landing/hero", vars={}, missing="empty")
     assert emptied.content["title"] == "Hallo "
 
 
-def test_lake_vars_are_applied_after_the_store(make_client: MakeClient):
+async def test_lake_vars_are_applied_after_the_store(make_client: MakeClient):
     h = make_client(answer, cache_ttl=60, assets={"proxy_public": True})
-    a = run(h.client.lake, "checkout-errors", vars={"user": {"name": "Iegor"}})
-    b = run(h.client.lake, "checkout-errors", vars={"user": {"name": "Ada"}})
-    c = run(h.client.lake, "checkout-errors")
+    a = await run(h.client.lake, "checkout-errors", vars={"user": {"name": "Iegor"}})
+    b = await run(h.client.lake, "checkout-errors", vars={"user": {"name": "Ada"}})
+    c = await run(h.client.lake, "checkout-errors")
     assert len(h.calls) == 1
     assert a.fields["done"] == "Готово, Iegor"
     assert a.fields["banner"]["title"] == "Hi Iegor"
@@ -564,33 +575,33 @@ def test_lake_vars_are_applied_after_the_store(make_client: MakeClient):
     assert c.fields["done"] == "Готово, {{ user.name }}"
 
 
-def test_a_missing_lake_variable_names_the_lake_and_the_path(make_client: MakeClient):
+async def test_a_missing_lake_variable_names_the_lake_and_the_path(make_client: MakeClient):
     h = make_client(answer)
     with pytest.raises(MissingVariableError) as err:
-        run(h.client.lake, "checkout-errors", vars={}, missing="throw")
+        await run(h.client.lake, "checkout-errors", vars={}, missing="throw")
     assert (err.value.variable, err.value.key, err.value.path) == (
         "user.name",
         "_lakes/checkout-errors",
         "done",
     )
-    emptied = run(h.client.lake, "checkout-errors", vars={}, missing="empty")
+    emptied = await run(h.client.lake, "checkout-errors", vars={}, missing="empty")
     assert emptied.fields["done"] == "Готово, "
 
 
 # --- tree -----------------------------------------------------------------------------
 
 
-def test_tree_nests_the_listing(make_client: MakeClient):
+async def test_tree_nests_the_listing(make_client: MakeClient):
     h = make_client(answer)
-    tree = run(h.client.tree, "docs/")
+    tree = await run(h.client.tree, "docs/")
     assert (tree.path, tree.title) == ("docs", "Docs")
     assert [c.path for c in tree.children] == ["docs/reference", "docs/guides"]
 
 
-def test_tree_asks_for_every_level_unless_told_a_depth(make_client: MakeClient):
+async def test_tree_asks_for_every_level_unless_told_a_depth(make_client: MakeClient):
     h = make_client(answer)
-    run(h.client.tree, "docs/")
-    run(h.client.tree, "docs/", depth=2, tags=["a"], locale="de-DE")
+    await run(h.client.tree, "docs/")
+    await run(h.client.tree, "docs/", depth=2, tags=["a"], locale="de-DE")
     assert h.calls[0].url.params["depth"] == "10"
     assert str(h.calls[1].url) == f"{BASE}/list?prefix=docs%2F&locale=de-DE&depth=2&tags=a"
 
@@ -618,9 +629,9 @@ def deep_listing(request: httpx.Request) -> httpx.Response:
     )
 
 
-def test_tree_lists_a_folder_ten_levels_down_in_turn(make_client: MakeClient):
+async def test_tree_lists_a_folder_ten_levels_down_in_turn(make_client: MakeClient):
     h = make_client(deep_listing)
-    tree = run(h.client.tree, "docs/")
+    tree = await run(h.client.tree, "docs/")
     assert [c.url.params.get("prefix") for c in h.calls] == ["docs/", DEEP]
     node = tree
     for segment in "abcdefghij":
@@ -630,18 +641,18 @@ def test_tree_lists_a_folder_ten_levels_down_in_turn(make_client: MakeClient):
     assert [i.key for i in node.items] == [f"{DEEP}k"]
 
 
-def test_tree_told_a_depth_lists_once(make_client: MakeClient):
+async def test_tree_told_a_depth_lists_once(make_client: MakeClient):
     h = make_client(deep_listing)
-    run(h.client.tree, "docs/", depth=10)
+    await run(h.client.tree, "docs/", depth=10)
     assert len(h.calls) == 1
 
 
 # --- assets helpers, stream, lifecycle ------------------------------------------------
 
 
-def test_asset_helpers(make_client: MakeClient):
+async def test_asset_helpers(make_client: MakeClient):
     h = make_client(answer)
-    doc = run(h.client.get, "landing/hero")
+    doc = await run(h.client.get, "landing/hero")
     image = doc.content["image"]
     assert h.client.assets.url(image, w=640, f="webp") == f"{image['url']}?w=640&f=webp"
     brochure = DOCUMENT["content"]["brochure"]
@@ -655,27 +666,27 @@ def test_asset_helpers(make_client: MakeClient):
     assert signed.client.assets.resolve_markdown_url(ref) == f"{API}{ref['path']}"
 
 
-def test_stream_adds_no_auth_and_follows_no_redirect(make_client: MakeClient):
+async def test_stream_adds_no_auth_and_follows_no_redirect(make_client: MakeClient):
     h = make_client(
         lambda request: httpx.Response(302, headers={"location": f"{API}/elsewhere"}),
     )
     url = f"{API}/d/v1/site/assets/{PUBLIC_ID}"
-    with h.client.stream("GET", url, {"range": "bytes=0-1"}) as response:
+    async with streamed(h.client, "GET", url, {"range": "bytes=0-1"}) as response:
         assert response.status_code == 302
     assert len(h.calls) == 1
     assert h.calls[0].headers["range"] == "bytes=0-1"
     assert "authorization" not in h.calls[0].headers
 
 
-def test_reads_follow_no_redirect(make_client: MakeClient):
+async def test_reads_follow_no_redirect(make_client: MakeClient):
     h = make_client(lambda request: httpx.Response(301, headers={"location": f"{API}/x"}))
     with pytest.raises(QuilletError) as err:
-        run(h.client.get, "landing/hero")
+        await run(h.client.get, "landing/hero")
     assert err.value.status == 301
     assert len(h.calls) == 1
 
 
-def test_config_is_exposed_without_the_secret_in_its_repr(make_client: MakeClient):
+async def test_config_is_exposed_without_the_secret_in_its_repr(make_client: MakeClient):
     h = make_client(answer)
     assert h.client.config.key_secret == SECRET
     assert SECRET not in repr(h.client.config)
@@ -694,25 +705,43 @@ def settings(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def test_a_client_closes_the_http_client_it_made(tmp_path: Path):
-    with Quillet(**settings(tmp_path), cache_ttl=5) as q:
+@asynccontextmanager
+async def opened(flavour: str, **kwargs: Any) -> AsyncIterator[Quillet | AsyncQuillet]:
+    """`with Quillet(...)` or `async with AsyncQuillet(...)`, whichever `flavour` names."""
+    if flavour == "sync":
+        with Quillet(**kwargs) as q:
+            yield q
+    else:
+        async with AsyncQuillet(**kwargs) as aq:
+            yield aq
+
+
+async def test_a_client_closes_the_http_client_it_made(tmp_path: Path, flavour: str):
+    async with opened(flavour, **settings(tmp_path), cache_ttl=5) as q:
         assert q.config.cache_ttl == 5
         http = q._http  # pyright: ignore[reportPrivateUsage]
         assert not http.is_closed
     assert http.is_closed
 
 
-def test_a_client_leaves_a_handed_in_http_client_open(tmp_path: Path):
-    http = httpx.Client(transport=httpx.MockTransport(answer))
-    with Quillet(**settings(tmp_path), http_client=http) as q:
-        assert run(q.get, "landing/hero").key == "landing/hero"
+async def test_a_client_leaves_a_handed_in_http_client_open(tmp_path: Path, flavour: str):
+    transport = httpx.MockTransport(answer)
+    http = (
+        httpx.Client(transport=transport)
+        if flavour == "sync"
+        else httpx.AsyncClient(transport=transport)
+    )
+    async with opened(flavour, **settings(tmp_path), http_client=http) as q:
+        assert (await run(q.get, "landing/hero")).key == "landing/hero"
     assert not http.is_closed
-    http.close()
+    await close(http)
 
 
 # --- threads (sync only) --------------------------------------------------------------
 
 
+@pytest.mark.parametrize("flavour", ["sync"])
+@pytest.mark.usefixtures("anyio_backend")  # `make_client` is an async fixture
 def test_sync_one_client_read_from_many_threads(make_client: MakeClient):
     cache = ResponseCache()
     h = make_client(revalidating, cache=cache)

@@ -1,4 +1,5 @@
-"""`walk` and `tree` without the network: which folders need a further listing, and the nesting."""
+"""`walk` and `tree` without the network: the options, which folders need a further
+listing, and the nesting."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import math
 import re
 from collections.abc import Sequence
 
-from quilletcms._core.models import FolderMeta, FolderNode, Listing
+from quilletcms._core.models import FolderMeta, FolderNode, Listing, ListingItem
 
 WALK_DEPTH = 10
 """A listing answers one level unless told otherwise; a walk means everything below.
@@ -26,6 +27,27 @@ def _depth_below(path: str, prefix: str) -> int:
 def boundary_folders(listing: Listing, prefix: str) -> list[str]:
     """The folder paths in `listing` exactly `WALK_DEPTH` below `prefix`, in listing order."""
     return [f.path for f in listing.folders if _depth_below(f.path, prefix) == WALK_DEPTH]
+
+
+def listing_depth(depth: int | None) -> int:
+    """The `depth` each walk or tree listing asks for: everything unless the caller named one."""
+    return WALK_DEPTH if depth is None else depth
+
+
+def further_listings(listing: Listing, prefix: str, depth: int | None) -> list[str]:
+    """The folders a walk or tree lists in turn under `prefix`: those at the depth
+    boundary, or none when the caller named a `depth`."""
+    return [] if depth is not None else boundary_folders(listing, prefix)
+
+
+def walk_items(listings: Sequence[Listing]) -> list[ListingItem]:
+    """Every item of a walk's listings, in listing order."""
+    return [item for listing in listings for item in listing.items]
+
+
+def walk_width(concurrency: int) -> int:
+    """How many documents a walk keeps outstanding: `concurrency`, but at least one."""
+    return max(1, concurrency)
 
 
 def _parent_of(path: str) -> str:

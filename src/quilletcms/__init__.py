@@ -2,7 +2,7 @@
 
 from quilletcms._core.assets import asset_url, signed_url, srcset
 from quilletcms._core.body import ASSET_ID_PATTERN, is_asset, is_ref, walk_body
-from quilletcms._core.cache import CacheStore, ResponseCache
+from quilletcms._core.cache import CacheEntry, CacheStore, ResponseCache
 from quilletcms._core.config import AssetsConfig, Config, load_config
 from quilletcms._core.errors import (
     ConfigError,
@@ -32,6 +32,7 @@ from quilletcms._core.models import (
     WalkEntry,
 )
 from quilletcms._core.tree import WALK_DEPTH
+from quilletcms.aclient import AsyncQuillet
 from quilletcms.client import Quillet
 
 __version__ = "0.1.0"
@@ -43,6 +44,8 @@ __all__ = [
     "PREFIX_PATTERN",
     "WALK_DEPTH",
     "AssetsConfig",
+    "AsyncQuillet",
+    "CacheEntry",
     "CacheStore",
     "Config",
     "ConfigError",

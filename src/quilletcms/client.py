@@ -16,7 +16,7 @@ from typing import Unpack
 
 import httpx
 
-from quilletcms._core.cache import CacheStore, ResponseCache
+from quilletcms._core.cache import CacheStore
 from quilletcms._core.config import Config, load_config
 from quilletcms._core.engine import DEFAULT, AssetHelpers, At, Default, Engine, Settings
 from quilletcms._core.interpolate import Missing, Vars
@@ -29,7 +29,13 @@ from quilletcms._core.models import (
     SearchResult,
     WalkEntry,
 )
-from quilletcms._core.tree import WALK_DEPTH, boundary_folders, build_tree
+from quilletcms._core.tree import (
+    build_tree,
+    further_listings,
+    listing_depth,
+    walk_items,
+    walk_width,
+)
 
 
 class Quillet:
@@ -75,7 +81,7 @@ class Quillet:
         sleep: Callable[[float], None],
     ) -> None:
         self.config = config
-        self._engine = Engine(config, ResponseCache() if cache is DEFAULT else cache)
+        self._engine = Engine(config, cache)
         self._owns_http = http_client is None
         self._http = httpx.Client() if http_client is None else http_client
         self._sleep = sleep
@@ -169,17 +175,15 @@ class Quillet:
         depth: int | None,
         tags: Sequence[str] | None,
     ) -> builtins.list[Listing]:
-        """Every listing under `prefix`, its own first, following a folder `WALK_DEPTH`
-        down with a further listing unless the caller named a `depth`."""
-        bounded = depth is not None
-        reach = WALK_DEPTH if depth is None else depth
+        """Every listing under `prefix`, its own first, following the folders at the
+        depth boundary with a further listing unless the caller named a `depth`."""
+        reach = listing_depth(depth)
 
         def under(path: str) -> list[Listing]:
             listing = self.list(path, locale=locale, at=at, preview=preview, depth=reach, tags=tags)
             listings = [listing]
-            if not bounded:
-                for folder in boundary_folders(listing, path):
-                    listings.extend(under(folder))
+            for folder in further_listings(listing, path, depth):
+                listings.extend(under(folder))
             return listings
 
         return under(prefix)
@@ -204,12 +208,8 @@ class Quillet:
         error is raised at the entry it belongs to. Closing the iterator early cancels
         what has not started and waits for what has.
         """
-        items = [
-            item
-            for listing in self._listings_under(prefix, locale, at, preview, depth, tags)
-            for item in listing.items
-        ]
-        width = max(1, concurrency)
+        items = walk_items(self._listings_under(prefix, locale, at, preview, depth, tags))
+        width = walk_width(concurrency)
         pool = ThreadPoolExecutor(max_workers=width)
         pending: deque[Future[Document]] = deque()
         queue = iter(items)

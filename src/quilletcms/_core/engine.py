@@ -19,7 +19,7 @@ from typing import Any, TypedDict, cast
 from urllib.parse import urlsplit
 
 from quilletcms._core.assets import asset_url, convert_assets, proxy_path, signed_url, srcset
-from quilletcms._core.cache import CacheStore
+from quilletcms._core.cache import CacheStore, ResponseCache
 from quilletcms._core.config import AssetsConfig, Config
 from quilletcms._core.errors import NetworkError, QuilletError, error_from_response
 from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_value
@@ -89,9 +89,10 @@ class Engine:
 
     config: Config
 
-    def __init__(self, config: Config, cache: CacheStore | None) -> None:
+    def __init__(self, config: Config, cache: CacheStore | None | Default = DEFAULT) -> None:
+        """`cache` not given is a fresh `ResponseCache`; `None` is no store."""
         self.config = config
-        self._cache = cache
+        self._cache = ResponseCache() if cache is DEFAULT else cache
         self._authorization = basic_auth(config.key_id, config.key_secret)
 
     def _url(self, path: str, query: Query | None = None) -> str:

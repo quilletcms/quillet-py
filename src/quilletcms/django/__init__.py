@@ -19,11 +19,11 @@ import asyncio
 import logging
 import threading
 import weakref
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import AsyncExitStack, ExitStack
 from functools import partial
-from typing import Protocol, cast
+from typing import Any, Protocol, cast, overload
 
 import httpx
 
@@ -205,7 +205,7 @@ def _forget_loop_client(client: AsyncQuillet) -> bool:
 
 def _async_view(
     client: AsyncQuillet | None,
-) -> Callable[[_Request, str], Awaitable[HttpResponseBase]]:
+) -> Callable[[_Request, str], Coroutine[Any, Any, HttpResponseBase]]:
     async def asset(request: _Request, asset_id: str) -> HttpResponseBase:
         q = get_async_client() if client is None else client
         # Outside ASGI, Django runs this view on an event loop that ends when it returns
@@ -282,9 +282,18 @@ def _sync_view(client: Quillet) -> Callable[[_Request, str], HttpResponseBase]:
     return asset
 
 
+# One overload per kind of view, decided as the body below decides it: a `Quillet` makes
+# the sync view, anything else the async one. Django's `path()` takes either, but not a
+# union of the two, and an async view must be typed as returning a coroutine.
+@overload
+def asset_view(client: Quillet) -> Callable[..., HttpResponseBase]: ...
+@overload
+def asset_view(
+    client: AsyncQuillet | None = None,
+) -> Callable[..., Coroutine[Any, Any, HttpResponseBase]]: ...
 def asset_view(
     client: Quillet | AsyncQuillet | None = None,
-) -> Callable[..., HttpResponseBase] | Callable[..., Awaitable[HttpResponseBase]]:
+) -> Callable[..., HttpResponseBase] | Callable[..., Coroutine[Any, Any, HttpResponseBase]]:
     """A view `(request, asset_id)` that streams the asset from Quillet, authenticated
     with the client's delivery key; it answers `GET` and `HEAD`, and 405 otherwise.
 

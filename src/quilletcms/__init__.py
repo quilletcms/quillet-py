@@ -36,7 +36,7 @@ from quilletcms.aclient import AsyncQuillet
 from quilletcms.client import Quillet
 from quilletcms.markdown import ResolveAssetUrl, heading_slug, heading_slugs, render_markdown
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 __all__ = [
     "ASSET_ID_PATTERN",

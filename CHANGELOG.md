@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.1
+
+- `quilletcms.django.asset_view` is typed per client: given a `Quillet` it is a sync view,
+  given an `AsyncQuillet` or nothing an async view returning a coroutine. With `django-stubs`
+  installed, `path("…", asset_view())`, `path("…", asset_view(get_client()))` and the same
+  wrapped in `login_required` now type-check under pyright and mypy; before, the view was typed
+  as a union of the two and `path()` refused it. What the view does is unchanged.
+- The README is exact about a preview `walk`, which the CMS refuses with 401 at the first
+  document that is not the token's own; a listing item's `published_at`; the retry wait, where
+  `Retry-After` counts only as a number of seconds and is capped at five seconds too; the
+  proxy's bare answers, `Cache-Control: no-store`, with `Allow` on the 405; the async client's
+  `aclose()`; and the `cwd` and `environ` keywords.
+
 ## 1.0.0
 
 The first release.

@@ -495,7 +495,7 @@ uv run pytest   # set QUILLET_SMOKE_URL/_PROJECT/_ENV/_KEY_ID/_KEY_SECRET to run
 ```
 
 A release is published from a tag by the `publish` workflow, run by hand:
-`gh workflow run publish.yml -f tag=v1.0.0`. It checks that the tag is `v` plus the version in
+`gh workflow run publish.yml -f tag=v1.0.1`. It checks that the tag is `v` plus the version in
 `pyproject.toml`, runs the checks and builds in one job, and publishes the built files to PyPI
 through trusted publishing in a second job that does nothing else.
 

@@ -1,7 +1,15 @@
 from typing import Any
 
 from quilletcms._core.models import FolderNode, Listing
-from quilletcms._core.tree import WALK_DEPTH, boundary_folders, build_tree
+from quilletcms._core.tree import (
+    WALK_DEPTH,
+    boundary_folders,
+    build_tree,
+    further_listings,
+    listing_depth,
+    walk_items,
+    walk_width,
+)
 from tests.helpers import fixture
 
 DEEP = "docs/a/b/c/d/e/f/g/h/i/j/"
@@ -128,3 +136,32 @@ def test_boundary_folders_are_exactly_ten_below_the_prefix():
     assert boundary_folders(listing(folders=[folder("a/b/c/d/e/f/g/h/i/j/")]), "") == [
         "a/b/c/d/e/f/g/h/i/j/"
     ]
+
+
+def test_listing_depth_is_every_level_unless_named():
+    assert listing_depth(None) == WALK_DEPTH
+    assert listing_depth(2) == 2
+    assert listing_depth(0) == 0
+
+
+def test_further_listings_are_the_boundary_folders_unless_a_depth_was_named():
+    deep = listing(folders=[folder("docs/guides/"), folder(DEEP)])
+    assert further_listings(deep, "docs/", None) == [DEEP]
+    assert further_listings(deep, "docs/", 10) == []
+    assert further_listings(deep, "docs/", 2) == []
+    assert further_listings(listing(folders=[folder("docs/guides/")]), "docs/", None) == []
+
+
+def test_walk_items_are_every_listing_s_items_in_order():
+    first = listing(items=[item("docs/a"), item("docs/b")])
+    second = listing(prefix=DEEP, items=[item(f"{DEEP}c")])
+    assert [i.key for i in walk_items([first, second])] == ["docs/a", "docs/b", f"{DEEP}c"]
+    assert walk_items([listing(items=[])]) == []
+    assert walk_items([]) == []
+
+
+def test_walk_width_is_the_concurrency_but_at_least_one():
+    assert walk_width(4) == 4
+    assert walk_width(1) == 1
+    assert walk_width(0) == 1
+    assert walk_width(-3) == 1

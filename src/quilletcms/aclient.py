@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from typing import Unpack
@@ -54,9 +54,15 @@ class AsyncQuillet:
         http_client: httpx.AsyncClient | None = None,
         cache: CacheStore | None | Default = DEFAULT,
         _sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        _config: Config | None = None,
         **settings: Unpack[Settings],
     ) -> None:
-        self._setup(load_config(**settings), http_client, cache, _sleep)
+        self.config = load_config(**settings) if _config is None else _config
+        self._engine = Engine(self.config, cache)
+        self._owns_http = http_client is None
+        self._http = httpx.AsyncClient() if http_client is None else http_client
+        self._sleep = _sleep
+        self.assets = AssetHelpers(resolve_markdown_url=self._engine.resolve_markdown_url)
 
     @classmethod
     def from_config(
@@ -68,38 +74,22 @@ class AsyncQuillet:
         _sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> AsyncQuillet:
         """A client for an already resolved configuration."""
-        client = cls.__new__(cls)
-        client._setup(config, http_client, cache, _sleep)
-        return client
-
-    def _setup(
-        self,
-        config: Config,
-        http_client: httpx.AsyncClient | None,
-        cache: CacheStore | None | Default,
-        sleep: Callable[[float], Awaitable[None]],
-    ) -> None:
-        self.config = config
-        self._engine = Engine(config, cache)
-        self._owns_http = http_client is None
-        self._http = httpx.AsyncClient() if http_client is None else http_client
-        self._sleep = sleep
-        self.assets = AssetHelpers(resolve_markdown_url=self._engine.resolve_markdown_url)
+        return cls(http_client=http_client, cache=cache, _sleep=_sleep, _config=config)
 
     async def _read(self, url: str, cacheable: bool) -> Json:
         engine = self._engine
-        stored, headers = engine.begin(url, cacheable)
-        if stored is not None:
-            return stored
+        read = engine.begin(url, cacheable)
+        if read.stored is not None:
+            return read.stored
         attempt = 0
         while True:
             try:
-                res = await self._http.get(url, headers=headers, follow_redirects=False)
-            except httpx.TransportError as cause:
+                res = await self._http.get(url, headers=read.headers, follow_redirects=False)
+            except httpx.RequestError as cause:
                 raise engine.network_error(url, cause) from cause
             wait = engine.retry_after(res.status_code, res.headers, attempt)
             if wait is None:
-                return engine.finish(url, cacheable, res.status_code, res.headers, res.content)
+                return engine.finish(read, res.status_code, res.headers, res.content)
             await res.aclose()
             await self._sleep(wait)
             attempt += 1
@@ -135,7 +125,7 @@ class AsyncQuillet:
         url, cacheable = self._engine.list_request(
             prefix, locale=locale, at=at, preview=preview, depth=depth, tags=tags
         )
-        return Listing.from_wire(await self._read(url, cacheable))
+        return self._engine.listing(await self._read(url, cacheable))
 
     async def search(
         self,
@@ -151,7 +141,7 @@ class AsyncQuillet:
         url, cacheable = self._engine.search_request(
             q, locale=locale, prefix=prefix, tags=tags, limit=limit, offset=offset
         )
-        return SearchResult.from_wire(await self._read(url, cacheable))
+        return self._engine.search_result(await self._read(url, cacheable))
 
     async def lake(
         self,
@@ -202,7 +192,7 @@ class AsyncQuillet:
         concurrency: int = 4,
         vars: Vars | None = None,
         missing: Missing = "keep",
-    ) -> AsyncIterator[WalkEntry]:
+    ) -> AsyncGenerator[WalkEntry, None]:
         """Every document under `prefix` with its listing item, in listing order.
 
         Documents are fetched by tasks started in listing order, at most `concurrency`

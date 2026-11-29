@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from quilletcms import AsyncQuillet, NotFoundError, QuilletError, WalkEntry
-from tests.conftest import MakeClient, collect
+from tests.conftest import MakeClient, collect, take_one
 from tests.helpers import fixture, json_response
 
 pytestmark = pytest.mark.anyio
@@ -47,6 +47,17 @@ def plain(request: httpx.Request) -> httpx.Response:
     if is_list(request):
         return json_response(LISTING)
     return json_response(doc_for(key_of(request)))
+
+
+def plain_of(count: int):
+    """`plain`, over a listing of `count` pages."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if is_list(request):
+            return json_response(listing_of(count))
+        return json_response(doc_for(key_of(request)))
+
+    return handler
 
 
 def keys(entries: list[WalkEntry]) -> list[str]:
@@ -164,6 +175,23 @@ async def test_vars_are_applied_to_every_document(make_client: MakeClient):
     assert [e.document.content["title"] for e in missing] == ["Hallo "] * 3
 
 
+async def test_breaking_out_of_a_walk_leaves_no_threads_or_tasks(make_client: MakeClient):
+    h = make_client(plain_of(10), latency=lambda request: 0 if is_list(request) else 0.2)
+    threads = threading.active_count()
+    tasks = asyncio.all_tasks()
+    walk = h.client.walk("docs/", concurrency=3)
+    first = await take_one(walk)
+    del walk
+    gc.collect()
+    # An async generator dropped unclosed is closed by a task the loop starts for it:
+    # a few turns of the loop, far short of a document's latency, see it through.
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert first.item.key == "docs/page-0"
+    assert threading.active_count() == threads
+    assert asyncio.all_tasks() == tasks
+
+
 # --- abandoning a walk (sync only) ----------------------------------------------------
 
 
@@ -187,7 +215,7 @@ def test_sync_closing_after_one_entry_leaves_no_threads_or_warnings(
         warnings.simplefilter("always")
         walk = h.client.walk("docs/", concurrency=3)
         first = next(walk)
-        walk.close()  # pyright: ignore[reportAttributeAccessIssue]
+        walk.close()
     assert first.item.key == "docs/page-0"
     assert threading.active_count() == before
     assert caught == []
@@ -228,7 +256,7 @@ async def test_async_closing_after_one_entry_leaves_no_tasks_or_unretrieved_erro
             walk = h.client.walk("docs/", concurrency=3)
             first = await anext(walk)
             assert len(asyncio.all_tasks()) > len(before)
-            await walk.aclose()  # pyright: ignore[reportAttributeAccessIssue]
+            await walk.aclose()
             assert asyncio.all_tasks() == before
             gc.collect()
             await asyncio.sleep(0)

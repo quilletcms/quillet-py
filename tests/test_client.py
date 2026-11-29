@@ -21,7 +21,7 @@ from quilletcms import (
     ResponseCache,
     UnauthorizedError,
 )
-from tests.conftest import API, BASE, SECRET, MakeClient, close, run, streamed
+from tests.conftest import API, BASE, SECRET, Harness, MakeClient, close, run, streamed
 from tests.helpers import fixture, json_response
 
 pytestmark = pytest.mark.anyio
@@ -242,6 +242,55 @@ async def test_a_lake_304_answers_from_the_store(make_client: MakeClient):
     second = await run(h.client.lake, "checkout-errors")
     assert h.calls[1].headers["if-none-match"] == 'W/"1"'
     assert second == first
+
+
+def invalidating_then_304(h: list[Harness], key: str | None):
+    """A 200 with an ETag for a first read; for a read that names it, the store is
+    emptied while the request is in flight, then a 304 answered."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("if-none-match") == ETAG["etag"]:
+            h[0].client.invalidate(key)
+            return httpx.Response(304, headers=ETAG)
+        return answer(request)
+
+    return handler
+
+
+async def test_a_304_answers_the_entry_the_read_began_with_though_it_was_dropped_meanwhile(
+    make_client: MakeClient,
+):
+    h: list[Harness] = []
+    h.append(make_client(invalidating_then_304(h, None)))
+    first = await run(h[0].client.get, "landing/hero")
+    second = await run(h[0].client.get, "landing/hero")
+    assert h[0].calls[1].headers["if-none-match"] == 'W/"1"'
+    assert second == first
+    # Answered and stored again, so the next read revalidates rather than starting over.
+    await run(h[0].client.get, "landing/hero")
+    assert h[0].calls[2].headers["if-none-match"] == 'W/"1"'
+
+
+async def test_a_lake_304_answers_its_entry_though_a_key_dropped_every_lake_meanwhile(
+    make_client: MakeClient,
+):
+    h: list[Harness] = []
+    h.append(make_client(invalidating_then_304(h, "some/key")))
+    first = await run(h[0].client.lake, "checkout-errors")
+    second = await run(h[0].client.lake, "checkout-errors")
+    assert h[0].calls[1].headers["if-none-match"] == 'W/"1"'
+    assert second == first
+
+
+async def test_a_304_restarts_the_entry_s_freshness(make_client: MakeClient):
+    now = [0.0]
+    h = make_client(revalidating, cache_ttl=60, cache=ResponseCache(1000, lambda: now[0]))
+    await run(h.client.get, "landing/hero")
+    now[0] = 61
+    await run(h.client.get, "landing/hero")
+    now[0] = 100
+    await run(h.client.get, "landing/hero")
+    assert len(h.calls) == 2
 
 
 async def test_answers_from_the_store_without_a_request_inside_the_ttl(make_client: MakeClient):
@@ -501,9 +550,9 @@ async def test_a_304_with_nothing_stored_is_an_error(make_client: MakeClient):
     assert err.value.code == "http_304"
 
 
-@pytest.mark.parametrize("exc", [httpx.ReadTimeout, httpx.ConnectError])
-async def test_a_transport_failure_is_a_network_error_naming_only_the_origin(
-    make_client: MakeClient, exc: type[httpx.TransportError]
+@pytest.mark.parametrize("exc", [httpx.ReadTimeout, httpx.ConnectError, httpx.DecodingError])
+async def test_a_request_failure_is_a_network_error_naming_only_the_origin(
+    make_client: MakeClient, exc: type[httpx.RequestError]
 ):
     def fail(request: httpx.Request) -> httpx.Response:
         raise exc(f"failed for {request.url}", request=request)

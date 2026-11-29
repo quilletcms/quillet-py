@@ -19,12 +19,12 @@ from typing import Any, TypedDict, cast
 from urllib.parse import urlsplit
 
 from quilletcms._core.assets import asset_url, convert_assets, proxy_path, signed_url, srcset
-from quilletcms._core.cache import CacheStore, ResponseCache
+from quilletcms._core.cache import CacheEntry, CacheStore, ResponseCache
 from quilletcms._core.config import AssetsConfig, Config
 from quilletcms._core.errors import NetworkError, QuilletError, error_from_response
 from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_value
 from quilletcms._core.keys import assert_key, assert_lake_name, assert_prefix
-from quilletcms._core.models import Document, Json, Lake
+from quilletcms._core.models import Document, Json, Lake, Listing, SearchResult
 from quilletcms._core.urls import Query, basic_auth, delivery_url, retry_delay
 
 At = datetime | str | None
@@ -65,6 +65,21 @@ class AssetHelpers:
     url = staticmethod(asset_url)
     signed_url = staticmethod(signed_url)
     srcset = staticmethod(srcset)
+
+
+@dataclass(frozen=True, slots=True)
+class Begun:
+    """A read between `Engine.begin` and `Engine.finish`.
+
+    `stored` is a copy of a fresh stored body: nothing need be sent. Otherwise the
+    request goes to `url` with `headers`, and `entry` is the stale entry it revalidates.
+    """
+
+    url: str
+    cacheable: bool
+    headers: dict[str, str]
+    stored: Json | None = None
+    entry: CacheEntry | None = None
 
 
 def _iso(at: At) -> str | None:
@@ -189,18 +204,19 @@ class Engine:
     def _store(self, cacheable: bool) -> CacheStore | None:
         return self._cache if cacheable else None
 
-    def begin(self, url: str, cacheable: bool) -> tuple[Json | None, dict[str, str]]:
-        """A copy of a fresh stored body (send nothing), or `None` and the headers to send."""
+    def begin(self, url: str, cacheable: bool) -> Begun:
+        """The read of `url`: a copy of a fresh stored body (send nothing), or the headers
+        to send and the stale entry, if any, that the request revalidates."""
         headers = {"Authorization": self._authorization, "Accept": "application/json"}
         store = self._store(cacheable)
         entry = store.get(url) if store is not None else None
         if entry is None or store is None:
-            return None, headers
+            return Begun(url, cacheable, headers)
         if store.is_fresh(entry, self.config.cache_ttl):
-            return copy.deepcopy(entry.body), headers
+            return Begun(url, cacheable, headers, stored=copy.deepcopy(entry.body))
         if entry.etag:
             headers["If-None-Match"] = entry.etag
-        return None, headers
+        return Begun(url, cacheable, headers, entry=entry)
 
     def retry_after(self, status: int, headers: Mapping[str, str], attempt: int) -> float | None:
         """Seconds to wait before sending again, or `None` to take this answer.
@@ -211,16 +227,16 @@ class Engine:
             return None
         return retry_delay(_header(headers, "retry-after"), attempt)
 
-    def finish(
-        self, url: str, cacheable: bool, status: int, headers: Mapping[str, str], body: bytes
-    ) -> Json:
-        """The parsed answer (stored when cacheable), the stored body on a 304, or an error."""
-        store = self._store(cacheable)
-        if status == 304 and store is not None:
-            entry = store.get(url)
-            if entry is not None:
-                store.set(url, entry.body, entry.etag)
-                return copy.deepcopy(entry.body)
+    def finish(self, read: Begun, status: int, headers: Mapping[str, str], body: bytes) -> Json:
+        """The parsed answer (stored when cacheable), or an error. A 304 answers the entry
+        the read began with — even if the store has dropped it since — and stores it
+        again, so its freshness restarts; a 304 with no entry is an error."""
+        store = self._store(read.cacheable)
+        url = read.url
+        if status == 304 and store is not None and read.entry is not None:
+            entry = read.entry
+            store.set(url, entry.body, entry.etag)
+            return copy.deepcopy(entry.body)
         if not 200 <= status < 300:
             raise error_from_response(status, headers, body, self.config.key_secret)
         try:
@@ -255,6 +271,14 @@ class Engine:
             doc, content=convert_assets(doc.content, self.config.assets)
         )
         return converted if vars is None else apply_vars(converted, vars, missing)
+
+    def listing(self, raw: Json) -> Listing:
+        """A delivered listing."""
+        return Listing.from_wire(raw)
+
+    def search_result(self, raw: Json) -> SearchResult:
+        """A delivered page of search hits."""
+        return SearchResult.from_wire(raw)
 
     def lake(self, raw: Json, name: str, vars: Vars | None, missing: Missing) -> Lake:
         """A lake with its fields' assets converted, then `vars` applied; a missing

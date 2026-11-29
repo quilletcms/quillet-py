@@ -156,6 +156,20 @@ async def collect(entries: Iterable[T] | AsyncIterable[T], into: list[T] | None 
     return out
 
 
+async def take_one(entries: Iterable[T] | AsyncIterable[T]) -> T:
+    """The first entry of a walk, leaving it with a plain `break` and no explicit close."""
+    taken: list[T] = []
+    if isinstance(entries, AsyncIterable):
+        async for entry in entries:
+            taken.append(entry)
+            break
+    else:
+        for entry in entries:
+            taken.append(entry)
+            break
+    return taken[0]
+
+
 async def close(closeable: Quillet | AsyncQuillet | httpx.Client | httpx.AsyncClient) -> None:
     """`aclose()` or `close()`, whichever a client or an `httpx` client has."""
     if isinstance(closeable, AsyncQuillet | httpx.AsyncClient):

@@ -34,6 +34,7 @@ from quilletcms._core.models import (
 from quilletcms._core.tree import WALK_DEPTH
 from quilletcms.aclient import AsyncQuillet
 from quilletcms.client import Quillet
+from quilletcms.markdown import ResolveAssetUrl, heading_slug, heading_slugs, render_markdown
 
 __version__ = "0.1.0"
 
@@ -65,6 +66,7 @@ __all__ = [
     "Quillet",
     "QuilletError",
     "RateLimitedError",
+    "ResolveAssetUrl",
     "ResponseCache",
     "SearchHit",
     "SearchMeta",
@@ -73,10 +75,13 @@ __all__ = [
     "WalkEntry",
     "apply_vars",
     "asset_url",
+    "heading_slug",
+    "heading_slugs",
     "interpolate",
     "is_asset",
     "is_ref",
     "load_config",
+    "render_markdown",
     "signed_url",
     "srcset",
     "walk_body",

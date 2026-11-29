@@ -35,6 +35,7 @@ from quilletcms._core.tree import (
     walk_items,
     walk_width,
 )
+from quilletcms.markdown import MarkdownOptions, render_with_default_resolver
 
 
 class AsyncQuillet:
@@ -251,6 +252,11 @@ class AsyncQuillet:
     ) -> FolderNode:
         """The whole subtree under `prefix`, nested by folder path; every level unless `depth`."""
         return build_tree(await self._listings_under(prefix, locale, at, preview, depth, tags))
+
+    def render_markdown(self, text: str, **options: Unpack[MarkdownOptions]) -> str:
+        """`render_markdown` with this client's `assets.resolve_markdown_url` filled in; a
+        `resolve_asset_url` given here wins. A plain function: nothing is fetched."""
+        return render_with_default_resolver(text, self.assets.resolve_markdown_url, options)
 
     def invalidate(self, key: str | None = None) -> None:
         """Drops what the store holds for `key` and every stored lake, or everything."""

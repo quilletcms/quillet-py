@@ -58,8 +58,10 @@ german = AsyncQuillet(locale="de-DE", retry_attempts=0)
 ```
 
 The keywords are `api_url`, `project`, `env`, `locale`, `refs`, `key_id`, `key_secret`,
-`cache_ttl`, `assets` and `retry_attempts`. An `assets=` mapping is merged over the file's asset
-settings field by field; an `AssetsConfig` replaces them all. The values are validated together,
+`cache_ttl`, `assets` and `retry_attempts`, plus `cwd` and `environ`, which stand in for the
+working directory and `os.environ` when the file is looked for and variables are read. An
+`assets=` mapping is merged over the file's asset settings field by field; an `AssetsConfig`
+replaces them all. The values are validated together,
 and every problem is reported in one `ConfigError`; an invalid `api_url` is never echoed back,
 since a mistyped `${…}` could have made it a secret. A problem with the file itself — it cannot
 be read, is not a JSON object, holds a `key` or an unknown key, or names a `${VAR}` that is unset
@@ -100,7 +102,8 @@ for entry in q.walk("docs/"):
     print(entry.item.title, entry.document.content)  # build a page per document
 ```
 
-The async client has the same methods with the same arguments. Its reads — `get`, `list`,
+The async client has the same methods with the same arguments, but `await aclose()` and
+`async with` where the sync client has `close()` and `with`. Its reads — `get`, `list`,
 `search`, `lake`, `tree` — are coroutines, and `walk` is an async iterator; `render_markdown`,
 `invalidate` and the `assets` helpers are plain calls on both clients:
 
@@ -152,8 +155,8 @@ cache; with a `cache_ttl` an answer younger than that is served without a reques
 `at` or `preview` are never cached, and `vars` are applied after the cache, so your values never
 enter it. Every value you are handed is your own copy. `q.invalidate(key)` drops one key (and
 every cached lake), `q.invalidate()` everything; `cache=None` turns the cache off. Answers `429`
-and `503` are retried `retry_attempts` times, waiting `Retry-After` when sent, else 250 ms
-doubling, capped at five seconds.
+and `503` are retried `retry_attempts` times, waiting `Retry-After` when it is a number of
+seconds, else 250 ms doubling; either wait is capped at five seconds.
 
 ## Search
 
@@ -229,14 +232,15 @@ draft = q.get("docs/intro", locale="en-US", preview=token)
 draft.meta.preview  # True
 ```
 
-A preview read is never cached. `list` and `tree` take the token and show drafts, with
-`meta.published_at` `None` for a document that has never been published. `walk` passes the token
-to the `get` it makes for every document, and the CMS refuses each one that is not the token's
-own, so a preview walk raises `UnauthorizedError`; list the folder and read the one document the
-token names. Passing `at` and `preview` together
-is refused by the CMS with 422; the SDK forwards what it is given. Minting and verifying a token
-is the CMS's and your preview route's concern — this package only carries the string. Hold it no
-longer than the preview needs, in an httpOnly cookie your route controls.
+A preview read is never cached. `list` and `tree` take the token and show drafts, with an item's
+`published_at` `None` for a document that has never been published; the CMS checks a listing's
+token for the project and environment only. `walk` lists with the token too, then passes it to
+the `get` it makes for every document, and the CMS refuses with 401 each one that is not the
+token's own document in the token's own locale: a preview walk raises `UnauthorizedError` at the
+first such entry. List the folder and read the one document the token names. Passing `at` and
+`preview` together is refused by the CMS with 422; the SDK forwards what it is given. Minting
+and verifying a token is the CMS's and your preview route's concern — this package only carries
+the string. Hold it no longer than the preview needs, in an httpOnly cookie your route controls.
 
 ## Private files
 
@@ -264,9 +268,10 @@ host or a token; the delivery key must hold the `assets:private` scope. It answe
 `HEAD`; passes `w` and `f` through, and `Range`, `If-None-Match` and `If-Range`; answers 200,
 206, 304 and 416 with an allow-list of the upstream's headers; turns 401, 403 and 404 into a bare
 404, so a reader cannot tell "no right to it" from "no such file"; and answers anything else with
-a 502, logged once per status through the `quilletcms` logger. `Cache-Control` is the upstream's
-when public, else `private, max-age=<assets.maxAge>`. A malformed id answers 404 without asking
-the CMS.
+a 502, logged once per status through the `quilletcms` logger. On a 200, 206, 304 or 416,
+`Cache-Control` is the upstream's when public, else `private, max-age=<assets.maxAge>`; the bare
+404, 405 and 502 are `Cache-Control: no-store`, and the 405 carries `Allow: GET, HEAD`. A
+malformed id answers 404 without asking the CMS.
 
 **Who may see a private file is your site's decision**: check the reader's session before the
 proxy runs — a FastAPI dependency, a Django decorator.
@@ -327,6 +332,10 @@ from quilletcms.django import asset_view, get_client
 urlpatterns = [path("media/<str:asset_id>", asset_view(get_client()))]
 ```
 
+From 1.0.1 every form type-checks with `django-stubs`: `asset_view()` and `asset_view(aq)` are
+typed as async views and `asset_view(get_client())` as a sync one, so `path()` takes each, bare or
+wrapped in `login_required`.
+
 `quilletcms.django.get_client()` is one sync `Quillet` per process, built on first use from an
 optional `QUILLET` dictionary in your Django settings — the snake_case keywords above — on top of
 the file and the environment. `get_async_client()` builds an `AsyncQuillet` the same way and keeps
@@ -342,6 +351,7 @@ QUILLET = {"locale": "en-US", "cache_ttl": 60}
 ```python
 from quilletcms import heading_slug, heading_slugs, interpolate, render_markdown
 
+doc = q.get("docs/intro")  # a Markdown document: its content is a string
 interpolate("hello {{ user_name }}!", {"user_name": "Ada"})  # hello Ada!
 render_markdown(doc.content)  # HTML, sanitised
 render_markdown(doc.content, heading_ids=True)  # <h2 id="promoting-an-environment">
@@ -480,7 +490,7 @@ except NotFoundError:
 
 ```bash
 uv sync --locked
-uv run ruff check . && uv run ruff format --check . && uv run pyright
+uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run mypy
 uv run pytest   # set QUILLET_SMOKE_URL/_PROJECT/_ENV/_KEY_ID/_KEY_SECRET to run the smoke suite too
 ```
 

@@ -66,8 +66,6 @@ only-include = ["src/quilletcms", "README.md", "CHANGELOG.md", "LICENSE", "pypro
 
 [tool.ruff]
 line-length = 100
-# The design and plan documents quote code as written, not as formatted.
-extend-exclude = ["docs/superpowers"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

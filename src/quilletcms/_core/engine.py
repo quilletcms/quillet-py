@@ -1,0 +1,294 @@
+"""Every rule of a read that needs no network, shared by the sync and the async client.
+
+A client asks the engine for a URL, then `begin`s the read (a fresh stored body, or
+the headers to send), sends the request, asks `retry_after` whether to send it again,
+and hands the answer to `finish`. Only the sending and the sleeping are the client's.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import enum
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, TypedDict, cast
+from urllib.parse import urlsplit
+
+from quilletcms._core.assets import asset_url, convert_assets, proxy_path, signed_url, srcset
+from quilletcms._core.cache import CacheStore
+from quilletcms._core.config import AssetsConfig, Config
+from quilletcms._core.errors import NetworkError, QuilletError, error_from_response
+from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_value
+from quilletcms._core.keys import assert_key, assert_lake_name, assert_prefix
+from quilletcms._core.models import Document, Json, Lake
+from quilletcms._core.urls import Query, basic_auth, delivery_url, retry_delay
+
+At = datetime | str | None
+"""An instant to read as of: a timezone-aware `datetime`, or a string sent as written."""
+
+
+class Default(enum.Enum):
+    """The sentinel for "not given", so that `cache=None` (no store) differs from it."""
+
+    DEFAULT = "DEFAULT"
+
+
+DEFAULT = Default.DEFAULT
+
+
+class Settings(TypedDict, total=False):
+    """A client's keyword settings: `load_config`'s keywords."""
+
+    api_url: str
+    project: str
+    env: str
+    locale: str
+    refs: int
+    key_id: str
+    key_secret: str
+    cache_ttl: float
+    assets: Mapping[str, Any] | AssetsConfig
+    retry_attempts: int
+    cwd: Path
+    environ: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class AssetHelpers:
+    """`q.assets`: the asset URL helpers, and the client's Markdown asset resolver."""
+
+    resolve_markdown_url: Callable[[Mapping[str, str]], str]
+    url = staticmethod(asset_url)
+    signed_url = staticmethod(signed_url)
+    srcset = staticmethod(srcset)
+
+
+def _iso(at: At) -> str | None:
+    if not isinstance(at, datetime):
+        return at
+    if at.utcoffset() is None:
+        raise ValueError("at must be timezone-aware")
+    # What JavaScript's `toISOString` writes: UTC, milliseconds, `Z`.
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _header(headers: Mapping[str, str], name: str) -> str | None:
+    return next((v for k, v in headers.items() if k.lower() == name), None)
+
+
+def _tags(tags: Sequence[str] | None) -> str | None:
+    return None if tags is None else ",".join(tags)
+
+
+class Engine:
+    """URLs, the store, retry decisions, errors and shaping, for one configuration."""
+
+    config: Config
+
+    def __init__(self, config: Config, cache: CacheStore | None) -> None:
+        self.config = config
+        self._cache = cache
+        self._authorization = basic_auth(config.key_id, config.key_secret)
+
+    def _url(self, path: str, query: Query | None = None) -> str:
+        c = self.config
+        return delivery_url(c.api_url, c.project, c.env, path, query)
+
+    def _locale(self, locale: str | None) -> str | None:
+        return self.config.locale if locale is None else locale
+
+    # --- URLs ---------------------------------------------------------------------------
+
+    def get_request(
+        self,
+        key: str,
+        *,
+        locale: str | None = None,
+        at: At = None,
+        preview: str | None = None,
+        refs: int | None = None,
+    ) -> tuple[str, bool]:
+        assert_key(key)
+        when = _iso(at)
+        url = self._url(
+            f"/content/{key}",
+            {
+                "locale": self._locale(locale),
+                "at": when,
+                "preview": preview,
+                "refs": self.config.refs if refs is None else refs,
+            },
+        )
+        return url, when is None and preview is None
+
+    def list_request(
+        self,
+        prefix: str = "",
+        *,
+        locale: str | None = None,
+        at: At = None,
+        preview: str | None = None,
+        depth: int | None = None,
+        tags: Sequence[str] | None = None,
+    ) -> tuple[str, bool]:
+        assert_prefix(prefix)
+        when = _iso(at)
+        url = self._url(
+            "/list",
+            {
+                "prefix": prefix or None,
+                "locale": self._locale(locale),
+                "at": when,
+                "preview": preview,
+                "depth": depth,
+                "tags": _tags(tags),
+            },
+        )
+        return url, when is None and preview is None
+
+    def search_request(
+        self,
+        q: str,
+        *,
+        locale: str | None = None,
+        prefix: str | None = None,
+        tags: Sequence[str] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> tuple[str, bool]:
+        if prefix is not None:
+            assert_prefix(prefix)
+        url = self._url(
+            "/search",
+            {
+                "q": q,
+                "locale": self._locale(locale),
+                "prefix": prefix or None,
+                "tags": _tags(tags),
+                "limit": limit,
+                "offset": offset,
+            },
+        )
+        return url, True
+
+    def lake_request(self, name: str, *, locale: str | None = None) -> tuple[str, bool]:
+        assert_lake_name(name)
+        return self._url(f"/lake/{name}", {"locale": self._locale(locale)}), True
+
+    # --- the read cycle -----------------------------------------------------------------
+    #
+    # A stored body is never handed to a caller: the store keeps its own copy and every
+    # read answers a fresh one, so a caller that edits what it was given cannot corrupt
+    # what the next read is served (spec §5.1).
+
+    def _store(self, cacheable: bool) -> CacheStore | None:
+        return self._cache if cacheable else None
+
+    def begin(self, url: str, cacheable: bool) -> tuple[Json | None, dict[str, str]]:
+        """A copy of a fresh stored body (send nothing), or `None` and the headers to send."""
+        headers = {"Authorization": self._authorization, "Accept": "application/json"}
+        store = self._store(cacheable)
+        entry = store.get(url) if store is not None else None
+        if entry is None or store is None:
+            return None, headers
+        if store.is_fresh(entry, self.config.cache_ttl):
+            return copy.deepcopy(entry.body), headers
+        if entry.etag:
+            headers["If-None-Match"] = entry.etag
+        return None, headers
+
+    def retry_after(self, status: int, headers: Mapping[str, str], attempt: int) -> float | None:
+        """Seconds to wait before sending again, or `None` to take this answer.
+
+        429 and 503 are retried `retry_attempts` times; every read is a GET.
+        """
+        if status not in (429, 503) or attempt >= self.config.retry_attempts:
+            return None
+        return retry_delay(_header(headers, "retry-after"), attempt)
+
+    def finish(
+        self, url: str, cacheable: bool, status: int, headers: Mapping[str, str], body: bytes
+    ) -> Json:
+        """The parsed answer (stored when cacheable), the stored body on a 304, or an error."""
+        store = self._store(cacheable)
+        if status == 304 and store is not None:
+            entry = store.get(url)
+            if entry is not None:
+                store.set(url, entry.body, entry.etag)
+                return copy.deepcopy(entry.body)
+        if not 200 <= status < 300:
+            raise error_from_response(status, headers, body, self.config.key_secret)
+        try:
+            parsed: object = json.loads(body)
+        except ValueError:
+            parsed = None  # an HTML page from a proxy in front of the CMS, say
+        if not isinstance(parsed, dict):
+            raise QuilletError(
+                f"Quillet answered {status} with a body that is not a JSON object",
+                status=status,
+                code="invalid_response",
+            )
+        answer = cast(dict[str, Json], parsed)
+        if store is not None:
+            # The store takes the copy, so the caller keeps the body just parsed.
+            store.set(url, copy.deepcopy(answer), _header(headers, "etag"))
+        return answer
+
+    def network_error(self, url: str, cause: BaseException) -> NetworkError:
+        """A request that got no answer, naming the origin and nothing more."""
+        parts = urlsplit(url)
+        error = NetworkError(f"Could not reach {parts.scheme}://{parts.netloc}")
+        error.__cause__ = cause
+        return error
+
+    # --- shaping ------------------------------------------------------------------------
+
+    def document(self, raw: Json, vars: Vars | None, missing: Missing) -> Document:
+        """A delivered document with its assets converted, then `vars` applied."""
+        doc = Document.from_wire(raw)
+        converted = dataclasses.replace(
+            doc, content=convert_assets(doc.content, self.config.assets)
+        )
+        return converted if vars is None else apply_vars(converted, vars, missing)
+
+    def lake(self, raw: Json, name: str, vars: Vars | None, missing: Missing) -> Lake:
+        """A lake with its fields' assets converted, then `vars` applied; a missing
+        variable is reported as `_lakes/<name>` at its path in `fields`."""
+        lake = Lake.from_wire(raw)
+        fields = convert_assets(lake.fields, self.config.assets)
+        if vars is not None:
+            fields = interpolate_value(fields, vars, missing, key=f"_lakes/{name}")
+        return dataclasses.replace(lake, fields=cast(dict[str, Json], fields))
+
+    def invalidate(self, key: str | None = None) -> None:
+        """Drops what the store holds for `key`, or everything when no key is given.
+
+        A key also drops every stored lake: any copy may sit in any lake and the
+        client cannot tell which. `_lakes/<name>`, a webhook's key for a lake, is
+        covered by the same rule.
+        """
+        if self._cache is None:
+            return
+        if key is None:
+            self._cache.clear()
+            return
+        base = self._url(f"/content/{key}")
+        lakes = self._url("/lake/")
+        self._cache.delete_where(
+            lambda url: url == base or url.startswith(f"{base}?") or url.startswith(lakes)
+        )
+
+    def resolve_markdown_url(self, ref: Mapping[str, str]) -> str:
+        """Where a Markdown body's `/d/v1/<slug>/assets/<id>` is served from.
+
+        The site's own `<assets.path>/<id>` when public files are proxied, else the path
+        against the CMS this client reads from. Markdown may only name public files.
+        """
+        assets = self.config.assets
+        if assets.mode == "proxy" and assets.proxy_public:
+            return proxy_path(assets, ref["id"])
+        return f"{self.config.api_url.rstrip('/')}{ref['path']}"

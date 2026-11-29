@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quilletcms"
+version = "0.1.0"
+description = "Python SDK for the Quillet CMS delivery API."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.29.0",
+    "markdown-it-py>=4.3.0",
+    "mdit-py-plugins>=0.7.0",
+    "linkify-it-py>=2.2.0",
+    "nh3>=0.3.8",
+]
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "pyright",
+    "pytest",
+    "anyio",
+    "django",
+    "starlette",
+    "fastapi",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quilletcms"]
+
+[tool.ruff]
+line-length = 100
+# The design and plan documents quote code as written, not as formatted.
+extend-exclude = ["docs/superpowers"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,47 @@
+{
+  "prefix": "docs/",
+  "locale": "en-US",
+  "folder": { "title": "Docs", "description": null, "order": 1 },
+  "folders": [
+    { "title": "Guides", "description": null, "order": 2, "path": "docs/guides/" },
+    { "title": "Reference", "description": "API", "order": 1, "path": "docs/reference/" }
+  ],
+  "items": [
+    {
+      "key": "docs/intro",
+      "locale": "en-US",
+      "type": "md",
+      "title": "Intro",
+      "order": 0,
+      "tags": ["start"],
+      "schema": null,
+      "version": 2,
+      "publishedAt": "2026-09-01T10:00:00.000Z",
+      "contentHash": "h-intro-2"
+    },
+    {
+      "key": "docs/guides/start",
+      "locale": "en-US",
+      "type": "md",
+      "title": "Start",
+      "order": 0,
+      "tags": [],
+      "schema": null,
+      "version": 1,
+      "publishedAt": "2026-09-01T10:00:00.000Z",
+      "contentHash": "h-start-1"
+    },
+    {
+      "key": "docs/reference/api",
+      "locale": "en-US",
+      "type": "json",
+      "title": "API",
+      "order": 0,
+      "tags": [],
+      "schema": "page",
+      "version": 3,
+      "publishedAt": "2026-09-01T10:00:00.000Z",
+      "contentHash": "h-api-3"
+    }
+  ]
+}

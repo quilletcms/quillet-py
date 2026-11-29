@@ -1,0 +1,67 @@
+{
+  "key": "landing/hero",
+  "locale": "de-DE",
+  "type": "json",
+  "content": {
+    "title": "Hallo {{ user.name }}",
+    "subtitle": "Welcome",
+    "image": {
+      "id": "pub7aaaaaaaaaaaaaaaaaaaaaa",
+      "url": "https://cms.test/d/v1/acme/assets/pub7aaaaaaaaaaaaaaaaaaaaaa",
+      "name": "hero.png",
+      "mime": "image/png",
+      "size": 1234,
+      "width": 1200,
+      "height": 800,
+      "alt": "A hero",
+      "caption": null,
+      "decorative": false,
+      "visibility": "public",
+      "variants": { "widths": [320, 640, 1200], "formats": ["webp", "avif", "jpeg", "png"] }
+    },
+    "brochure": {
+      "id": "prv7bbbbbbbbbbbbbbbbbbbbbb",
+      "url": "https://cms.test/d/v1/acme/assets/prv7bbbbbbbbbbbbbbbbbbbbbb?exp=1760000000&sig=abc",
+      "name": "brochure.pdf",
+      "mime": "application/pdf",
+      "size": 99999,
+      "width": null,
+      "height": null,
+      "alt": null,
+      "caption": null,
+      "decorative": false,
+      "visibility": "private",
+      "variants": null
+    },
+    "secret": {
+      "id": "nul7cccccccccccccccccccccc",
+      "url": null,
+      "name": "secret.png",
+      "mime": "image/png",
+      "size": 10,
+      "width": 10,
+      "height": 10,
+      "alt": "Hidden",
+      "caption": null,
+      "decorative": false,
+      "visibility": "private",
+      "variants": { "widths": [], "formats": ["webp", "avif", "jpeg", "png"] }
+    },
+    "cta": { "$ref": "components/cta" },
+    "blocks": [{ "_component": "text", "body": "Hi {{ user_name }}!" }]
+  },
+  "_meta": {
+    "resolvedLocale": "de-DE",
+    "fallbackLocale": "en-US",
+    "fallbacks": ["subtitle"],
+    "version": 4,
+    "publishedAt": "2026-09-01T10:00:00.000Z",
+    "contentHash": "h-hero-4",
+    "refs": [{ "path": "cta", "key": "components/cta", "missing": true }],
+    "assets": [
+      { "path": "image", "id": "pub7aaaaaaaaaaaaaaaaaaaaaa" },
+      { "path": "brochure", "id": "prv7bbbbbbbbbbbbbbbbbbbbbb" },
+      { "path": "secret", "id": "nul7cccccccccccccccccccccc" }
+    ]
+  }
+}

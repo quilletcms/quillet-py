@@ -1,0 +1,155 @@
+"""The error classes this package raises, and the mapping from an API answer to one of them."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping
+from typing import Any, cast
+
+
+class QuilletError(Exception):
+    """Every error this package raises. `code` is the API envelope's `error`, or one of ours."""
+
+    status: int
+    code: str
+    details: dict[str, Any]
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int,
+        code: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.details = details if details is not None else {}
+
+
+class NotFoundError(QuilletError):
+    """The API answered 404."""
+
+
+class UnauthorizedError(QuilletError):
+    """The API answered 401 or 403."""
+
+
+class RateLimitedError(QuilletError):
+    """The API answered 429. `retry_after` is the `Retry-After` header in seconds, or 0."""
+
+    retry_after: float
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int,
+        code: str,
+        details: dict[str, Any] | None = None,
+        retry_after: float,
+    ) -> None:
+        super().__init__(message, status=status, code=code, details=details)
+        self.retry_after = retry_after
+
+
+class NetworkError(QuilletError):
+    """The request never got an answer."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status=0, code="network")
+
+
+class ConfigError(QuilletError):
+    """The configuration is invalid."""
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, status=0, code="config", details=details)
+
+
+class MissingVariableError(QuilletError):
+    """A `{{ variable }}` in the content has no value."""
+
+    variable: str
+    key: str | None
+    path: str | None
+
+    def __init__(self, variable: str, *, key: str | None = None, path: str | None = None) -> None:
+        at = " at ".join(part for part in (key, path) if part)
+        suffix = f" ({at})" if at else ""
+        super().__init__(
+            f"Variable {{{{ {variable} }}}} is not set{suffix}",
+            status=0,
+            code="missing_variable",
+        )
+        self.variable = variable
+        self.key = key
+        self.path = path
+
+
+def redact(text: str, secret: str | None) -> str:
+    """Replaces every occurrence of the secret. A missing or empty secret changes nothing."""
+    if not secret:
+        return text
+    return text.replace(secret, "[redacted]")
+
+
+def _redact_deep(value: object, secret: str | None) -> object:
+    if isinstance(value, str):
+        return redact(value, secret)
+    if isinstance(value, list):
+        return [_redact_deep(item, secret) for item in cast(list[object], value)]
+    if isinstance(value, dict):
+        return {k: _redact_deep(v, secret) for k, v in cast(dict[str, object], value).items()}
+    return value
+
+
+def _retry_after(headers: Mapping[str, str]) -> float:
+    raw = next((v for k, v in headers.items() if k.lower() == "retry-after"), "")
+    try:
+        seconds = float(raw) if raw.strip() else 0.0
+    except ValueError:
+        return 0.0
+    return seconds if math.isfinite(seconds) else 0.0
+
+
+def error_from_response(
+    status: int,
+    headers: Mapping[str, str],
+    body: bytes,
+    secret: str | None = None,
+) -> QuilletError:
+    """Turns a non-2xx delivery or management answer into the matching error class."""
+    code = f"http_{status}"
+    message = f"Quillet answered {status}"
+    details: dict[str, Any] = {}
+    try:
+        parsed: object = json.loads(body)
+    except ValueError:
+        parsed = None  # not JSON: keep the fallback code and message
+    if isinstance(parsed, dict):
+        envelope = cast(dict[str, object], parsed)
+        error = envelope.get("error")
+        if isinstance(error, str):
+            code = error
+            sentence = envelope.get("message")
+            if isinstance(sentence, str):
+                message = sentence
+            rest = {k: v for k, v in envelope.items() if k not in ("error", "message")}
+            details = cast(dict[str, Any], _redact_deep(rest, secret))
+    message = redact(message, secret)
+    if status == 404:
+        return NotFoundError(message, status=status, code=code, details=details)
+    if status in (401, 403):
+        return UnauthorizedError(message, status=status, code=code, details=details)
+    if status == 429:
+        return RateLimitedError(
+            message,
+            status=status,
+            code=code,
+            details=details,
+            retry_after=_retry_after(headers),
+        )
+    return QuilletError(message, status=status, code=code, details=details)

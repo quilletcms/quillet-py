@@ -1,0 +1,64 @@
+{
+  "name": "checkout-errors",
+  "locale": "uk-UA",
+  "fields": {
+    "done": "Готово, {{ user.name }}",
+    "cardDeclined": "Card declined",
+    "banner": {
+      "title": "Hi {{ user.name }}",
+      "image": {
+        "id": "pub7aaaaaaaaaaaaaaaaaaaaaa",
+        "url": "https://cms.test/d/v1/acme/assets/pub7aaaaaaaaaaaaaaaaaaaaaa",
+        "name": "hero.png",
+        "mime": "image/png",
+        "size": 1234,
+        "width": 1200,
+        "height": 800,
+        "alt": "A hero",
+        "caption": null,
+        "decorative": false,
+        "visibility": "public",
+        "variants": {
+          "widths": [320, 640, 1200],
+          "formats": ["webp", "avif", "jpeg", "png"]
+        }
+      }
+    },
+    "expired": null
+  },
+  "_meta": {
+    "version": 7,
+    "publishedAt": "2026-11-27T10:00:00.000Z",
+    "contentHash": "h-lake-7",
+    "fields": {
+      "done": {
+        "key": "common/done",
+        "locale": "uk-UA",
+        "version": 3,
+        "fallbacks": []
+      },
+      "cardDeclined": {
+        "key": "errors/card-declined",
+        "locale": "en-US",
+        "version": 1,
+        "fallbacks": ["*"]
+      },
+      "banner": {
+        "key": "promo/banner",
+        "locale": "uk-UA",
+        "version": 2,
+        "fallbacks": []
+      },
+      "expired": {
+        "key": "errors/expired",
+        "missing": true
+      }
+    },
+    "assets": [
+      {
+        "path": "banner.image",
+        "id": "pub7aaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  }
+}

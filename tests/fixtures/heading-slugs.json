@@ -1,0 +1,22 @@
+{
+  "pairs": [
+    { "text": "Publishing", "slug": "publishing" },
+    { "text": "Promoting an Environment", "slug": "promoting-an-environment" },
+    { "text": "  Leading and trailing space  ", "slug": "leading-and-trailing-space" },
+    { "text": "What happens next?", "slug": "what-happens-next" },
+    { "text": "Quillet's own rules", "slug": "quillets-own-rules" },
+    { "text": "CI/CD", "slug": "cicd" },
+    { "text": "The id attribute", "slug": "the-id-attribute" },
+    { "text": "Read the SDK guide", "slug": "read-the-sdk-guide" },
+    { "text": "Deploy — and roll back", "slug": "deploy--and-roll-back" },
+    { "text": "Déploiement", "slug": "déploiement" },
+    { "text": "配置とデプロイ", "slug": "配置とデプロイ" },
+    { "text": "!!!", "slug": "section" },
+    { "text": "already-hyphenated", "slug": "already-hyphenated" },
+    { "text": "Version 2.0", "slug": "version-20" }
+  ],
+  "duplicates": {
+    "texts": ["Overview", "Overview", "Overview"],
+    "slugs": ["overview", "overview-1", "overview-2"]
+  }
+}

@@ -388,3 +388,64 @@ def test_the_config_is_frozen(tmp_path: Path) -> None:
     config = load_config(cwd=tmp_path, environ=FULL)
     with pytest.raises(AttributeError):
         config.refs = 1  # type: ignore[misc]
+
+
+# every ConfigError carries its problems
+
+
+@pytest.mark.parametrize(
+    ("content", "environ"),
+    [
+        ({"apiUrl": "${NOPE}"}, FULL),
+        ({"apiUrl": "${QUILLET_KEY_SECRET}"}, FULL),
+        ({"key": {"id": "x"}}, FULL),
+        ({"nope": 1}, FULL),
+        ("{ nope", FULL),
+        ("[]", FULL),
+    ],
+)
+def test_a_file_level_problem_is_in_details_too(
+    tmp_path: Path, content: str | dict[str, Any], environ: dict[str, str]
+) -> None:
+    rc = write(tmp_path, ".quilletrc", content)
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=environ)
+    assert error.value.details == {"file": str(rc), "problems": [str(error.value)]}
+
+
+def test_a_missing_quillet_config_file_is_in_details_too(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ={**FULL, "QUILLET_CONFIG": "missing.json"})
+    assert error.value.details == {
+        "file": str(tmp_path / "missing.json"),
+        "problems": [str(error.value)],
+    }
+
+
+def test_an_unreadable_file_is_in_details_too(tmp_path: Path) -> None:
+    rc = tmp_path / ".quilletrc"
+    rc.mkdir()  # exists, but reading it fails
+    with pytest.raises(ConfigError, match="could not be loaded") as error:
+        load_config(cwd=tmp_path, environ=FULL)
+    assert error.value.details == {"file": str(rc), "problems": [str(error.value)]}
+
+
+def test_a_locale_that_is_not_a_string_is_a_problem(tmp_path: Path) -> None:
+    write(tmp_path, ".quilletrc", {"locale": 5})
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL)
+    assert problems(error) == ["locale must be a string, got 5"]
+
+
+@pytest.mark.parametrize("section", ["assets", "cache", "retry"])
+def test_a_section_that_is_not_an_object_is_a_problem(tmp_path: Path, section: str) -> None:
+    write(tmp_path, ".quilletrc", {section: 60})
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL)
+    assert problems(error) == [f"{section} must be an object, got 60"]
+
+
+def test_an_assets_keyword_that_is_not_a_mapping_is_a_problem(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as error:
+        load_config(assets=["proxy"], cwd=tmp_path, environ=FULL)  # pyright: ignore[reportArgumentType]
+    assert problems(error) == ['assets must be an object, got ["proxy"]']

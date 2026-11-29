@@ -121,10 +121,12 @@ async def test_an_aware_at_is_sent_as_its_utc_instant(make_client: MakeClient):
 
 async def test_a_naive_at_is_refused_before_any_request(make_client: MakeClient):
     h = make_client(answer)
-    with pytest.raises(ValueError, match="at must be timezone-aware"):
+    with pytest.raises(QuilletError, match="at must be timezone-aware") as got:
         await run(h.client.get, "landing/hero", at=datetime(2026, 3, 15))
-    with pytest.raises(ValueError, match="at must be timezone-aware"):
+    assert (got.value.status, got.value.code) == (0, "invalid_at")
+    with pytest.raises(QuilletError, match="at must be timezone-aware") as got:
         await run(h.client.list, "docs/", at=datetime(2026, 3, 15))
+    assert (got.value.status, got.value.code) == (0, "invalid_at")
     assert h.calls == []
 
 

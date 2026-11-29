@@ -124,3 +124,29 @@ def test_apply_vars_names_the_document_and_path_when_told_to_throw():
     with pytest.raises(MissingVariableError) as e:
         apply_vars(_doc(), {}, "throw")
     assert (e.value.variable, e.value.key, e.value.path) == ("user.name", "landing/hero", "title")
+
+
+# Each expectation is what `node -e 'console.log(String(x))'` prints.
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [
+        (0.00001, "0.00001"),
+        (0.000001, "0.000001"),
+        (1e-7, "1e-7"),
+        (1.5e-7, "1.5e-7"),
+        (1e21, "1e+21"),
+        (123e18, "123000000000000000000"),
+        (123456789.125, "123456789.125"),
+        (-0.5, "-0.5"),
+        (-0.0, "0"),
+        (0.1 + 0.2, "0.30000000000000004"),
+        (1.5e300, "1.5e+300"),
+        (2e-300, "2e-300"),
+        (1.7976931348623157e308, "1.7976931348623157e+308"),
+        (5e-324, "5e-324"),
+        (float("nan"), "NaN"),
+        (float("-inf"), "-Infinity"),
+    ],
+)
+def test_floats_are_written_as_javascript_writes_them(value: float, written: str):
+    assert interpolate("{{ n }}", {"n": value}) == written

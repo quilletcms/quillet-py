@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from quilletcms._core.assets import asset_url, convert_assets, proxy_path, signed_url, srcset
 from quilletcms._core.cache import CacheEntry, CacheStore, ResponseCache
-from quilletcms._core.config import AssetsConfig, Config
+from quilletcms._core.config import AssetsConfig, Config, load_config
 from quilletcms._core.errors import NetworkError, QuilletError, error_from_response
 from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_value
 from quilletcms._core.keys import assert_key, assert_lake_name, assert_prefix
@@ -86,7 +86,7 @@ def _iso(at: At) -> str | None:
     if not isinstance(at, datetime):
         return at
     if at.utcoffset() is None:
-        raise ValueError("at must be timezone-aware")
+        raise QuilletError("at must be timezone-aware", status=0, code="invalid_at")
     # What JavaScript's `toISOString` writes: UTC, milliseconds, `Z`.
     return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -103,12 +103,21 @@ class Engine:
     """URLs, the store, retry decisions, errors and shaping, for one configuration."""
 
     config: Config
+    assets: AssetHelpers
 
     def __init__(self, config: Config, cache: CacheStore | None | Default = DEFAULT) -> None:
         """`cache` not given is a fresh `ResponseCache`; `None` is no store."""
         self.config = config
         self._cache = ResponseCache() if cache is DEFAULT else cache
         self._authorization = basic_auth(config.key_id, config.key_secret)
+        self.assets = AssetHelpers(resolve_markdown_url=self.resolve_markdown_url)
+
+    @classmethod
+    def resolve(
+        cls, config: Config | None, settings: Settings, cache: CacheStore | None | Default
+    ) -> Engine:
+        """The engine for a client: `config` as given, else `load_config(**settings)`."""
+        return cls(load_config(**settings) if config is None else config, cache)
 
     def _url(self, path: str, query: Query | None = None) -> str:
         c = self.config

@@ -72,3 +72,8 @@ def test_retry_delay_ignores_headers_that_are_not_a_positive_number(header: str)
 
 def test_retry_delay_does_not_overflow_for_a_huge_attempt() -> None:
     assert retry_delay(None, 5000) == 5.0
+
+
+def test_retry_delay_treats_a_negative_attempt_as_the_first() -> None:
+    assert retry_delay(None, -1) == 0.25
+    assert retry_delay(None, -5000) == 0.25

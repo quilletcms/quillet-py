@@ -66,9 +66,18 @@ _HIDDEN = frozenset({401, 403, 404})
 # download from a fresh one and would answer the wrong bytes.
 _REQUEST_HEADERS = ("range", "if-none-match", "if-range")
 _QUERY = ("w", "f")
-_PUBLIC = re.compile(r"public\b")
+# A quoted value (`no-cache="a, b"`) may hold commas and directive names of its own.
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 _log = logging.getLogger("quilletcms")
+
+
+def _is_public(cache_control: str) -> bool:
+    """Whether `public` is one of the directives, wherever it stands among them."""
+    directives = _QUOTED.sub('""', cache_control).split(",")
+    return any(d.split("=", 1)[0].strip().lower() == "public" for d in directives)
+
+
 _reported: set[int] = set()
 _reported_lock = threading.Lock()
 
@@ -145,7 +154,7 @@ def plan_response(
         out.pop("content-length", None)
     cache = upstream.get("cache-control", "")
     out["cache-control"] = (
-        cache if _PUBLIC.match(cache) else f"private, max-age={config.assets.max_age}"
+        cache if _is_public(cache) else f"private, max-age={config.assets.max_age}"
     )
     return Answer(status, out, method != "HEAD" and status != 304)
 

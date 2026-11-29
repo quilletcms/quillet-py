@@ -1,5 +1,9 @@
+import copy
 import json
+import pickle
 from typing import Any
+
+import pytest
 
 from quilletcms._core.errors import (
     ConfigError,
@@ -169,3 +173,31 @@ def test_missing_variable_without_where():
     only_path = MissingVariableError("x", path="b")
     assert str(only_path) == "Variable {{ x }} is not set (b)"
     assert (only_path.key, only_path.path) == (None, "b")
+
+
+ERRORS = [
+    QuilletError("Quillet answered 500", status=500, code="http_500", details={"a": [1]}),
+    NotFoundError("No such document", status=404, code="not_found", details={"key": "a/b"}),
+    UnauthorizedError("Denied", status=403, code="forbidden"),
+    RateLimitedError("Slow down", status=429, code="rate_limited", details={}, retry_after=2.5),
+    NetworkError("Could not reach https://cms.test"),
+    ConfigError("bad", {"file": None, "problems": ["bad"]}),
+    MissingVariableError("user.name", key="landing/hero", path="title"),
+]
+
+
+@pytest.mark.parametrize("error", ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize(
+    "clone", [lambda e: pickle.loads(pickle.dumps(e)), copy.copy, copy.deepcopy]
+)
+def test_every_error_survives_pickle_and_copy(error: QuilletError, clone: Any) -> None:
+    again = clone(error)
+    assert type(again) is type(error)
+    assert str(again) == str(error)
+    assert again.args == error.args
+    assert vars(again) == vars(error)
+
+
+def test_secret_is_redacted_from_details_keys():
+    err = error_from_response(400, {}, body({"error": "bad", "s3cr3t": {"x-s3cr3t": 1}}), "s3cr3t")
+    assert err.details == {"[redacted]": {"x-[redacted]": 1}}

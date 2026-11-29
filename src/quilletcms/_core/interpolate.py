@@ -6,6 +6,7 @@ import dataclasses
 import math
 import re
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Literal, cast
 
 from quilletcms._core.body import is_asset
@@ -44,10 +45,31 @@ def _js_string(value: str | int | float | bool) -> str:
             return "NaN"
         if math.isinf(value):
             return "Infinity" if value > 0 else "-Infinity"
-        if value.is_integer() and abs(value) < 1e21:
-            return str(int(value))
-        return repr(value)
+        return _js_number(value)
     return str(value)
+
+
+def _js_number(value: float) -> str:
+    """A finite float as JavaScript's `Number.prototype.toString` writes it (ECMA-262
+    Number::toString): the shortest round-trip digits, in fixed notation from 1e-6 up to
+    1e21 and in exponent form (`1e-7`, `1.5e+300`) outside it."""
+    if value == 0:
+        return "0"  # -0 included
+    sign, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
+    del sign
+    digits = "".join(map(str, digit_tuple))
+    k = len(digits)
+    n = k + cast(int, exponent)  # the decimal point sits after the n-th digit
+    out = "-" if value < 0 else ""
+    if k <= n <= 21:
+        return out + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return f"{out}{digits[:n]}.{digits[n:]}"
+    if -6 < n <= 0:
+        return f"{out}0.{'0' * -n}{digits}"
+    e = n - 1
+    mantissa = digits if k == 1 else f"{digits[0]}.{digits[1:]}"
+    return f"{out}{mantissa}e{'+' if e > 0 else '-'}{abs(e)}"
 
 
 def interpolate(

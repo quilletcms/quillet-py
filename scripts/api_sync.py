@@ -7,6 +7,9 @@ import shutil
 import sys
 from pathlib import Path
 
+# The repository root, wherever the script is run from.
+ROOT = Path(__file__).resolve().parent.parent
+
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
@@ -15,7 +18,11 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    shutil.copyfile(Path(argv[1]).resolve(), Path("openapi.json").resolve())
+    source = Path(argv[1]).resolve()
+    if not source.is_file():
+        print(f"{source} does not exist", file=sys.stderr)
+        return 1
+    shutil.copyfile(source, ROOT / "openapi.json")
     print("openapi.json refreshed")
     return 0
 

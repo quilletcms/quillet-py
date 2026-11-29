@@ -267,3 +267,27 @@ async def test_async_closing_after_one_entry_leaves_no_tasks_or_unretrieved_erro
     # The first three were answered; the fourth, started as the first was taken, was
     # cancelled before it could send.
     assert len([c for c in h.calls if not is_list(c)]) == 3
+
+
+@pytest.mark.parametrize("flavour", ["async"])
+async def test_async_a_document_failure_leaves_no_tasks(make_client: MakeClient):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if is_list(request):
+            return json_response(listing_of(10))
+        if key_of(request) == "docs/page-1":
+            return json_response({"error": "not_found"}, 404)
+        return json_response(doc_for(key_of(request)))
+
+    # Every other document is still in flight when the failure is taken.
+    h = make_client(
+        handler,
+        latency=lambda request: (
+            0 if key_of_or_none(request) in (None, "docs/page-0", "docs/page-1") else 0.05
+        ),
+    )
+    before = asyncio.all_tasks()
+    seen: list[WalkEntry] = []
+    with pytest.raises(NotFoundError):
+        await collect(h.client.walk("docs/", concurrency=4), into=seen)
+    assert keys(seen) == ["docs/page-0"]
+    assert asyncio.all_tasks() == before

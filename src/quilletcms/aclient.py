@@ -16,7 +16,7 @@ from typing import Unpack
 import httpx
 
 from quilletcms._core.cache import CacheStore
-from quilletcms._core.config import Config, load_config
+from quilletcms._core.config import Config
 from quilletcms._core.engine import DEFAULT, AssetHelpers, At, Default, Engine, Settings
 from quilletcms._core.interpolate import Missing, Vars
 from quilletcms._core.models import (
@@ -58,12 +58,12 @@ class AsyncQuillet:
         _config: Config | None = None,
         **settings: Unpack[Settings],
     ) -> None:
-        self.config = load_config(**settings) if _config is None else _config
-        self._engine = Engine(self.config, cache)
+        self._engine = Engine.resolve(_config, settings, cache)
+        self.config = self._engine.config
+        self.assets = self._engine.assets
         self._owns_http = http_client is None
         self._http = httpx.AsyncClient() if http_client is None else http_client
         self._sleep = _sleep
-        self.assets = AssetHelpers(resolve_markdown_url=self._engine.resolve_markdown_url)
 
     @classmethod
     def from_config(

@@ -28,6 +28,19 @@ class QuilletError(Exception):
         self.code = code
         self.details = details if details is not None else {}
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Exception's own would call `type(self)(*self.args)`, which keyword-only
+        # constructors refuse; this rebuilds the instance from its args and attributes.
+        return (_rebuild, (type(self), self.args, self.__dict__))
+
+
+def _rebuild(cls: type[QuilletError], args: tuple[Any, ...], state: dict[str, Any]) -> QuilletError:
+    """An error of `cls` with `args` and `state`, without calling its `__init__`."""
+    error = cls.__new__(cls, *args)
+    error.args = args
+    error.__dict__.update(state)
+    return error
+
 
 class NotFoundError(QuilletError):
     """The API answered 404."""
@@ -102,7 +115,8 @@ def _redact_deep(value: object, secret: str | None) -> object:
     if isinstance(value, list):
         return [_redact_deep(item, secret) for item in cast(list[object], value)]
     if isinstance(value, dict):
-        return {k: _redact_deep(v, secret) for k, v in cast(dict[str, object], value).items()}
+        entries = cast(dict[str, object], value).items()
+        return {redact(k, secret): _redact_deep(v, secret) for k, v in entries}
     return value
 
 

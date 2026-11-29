@@ -255,3 +255,34 @@ def test_logs_a_status_once_when_many_threads_meet_it_at_once(
         for thread in threads:
             thread.join()
     assert len(caplog.records) == 1
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        "public, max-age=31536000",
+        "max-age=31536000, public",
+        "max-age=31536000,public",
+        "immutable, PUBLIC , max-age=60",
+    ],
+)
+def test_a_public_directive_anywhere_keeps_the_upstream_cache_control(upstream: str) -> None:
+    headers = {**SERVING, "cache-control": upstream}
+    assert plan_response(CONFIG, "GET", ID, 200, headers).headers["cache-control"] == upstream
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        "private, max-age=60",
+        "no-store",
+        "max-age=60, publicity",
+        'no-cache="public"',
+        'no-cache="a, public"',
+    ],
+)
+def test_without_a_public_directive_the_answer_is_private(upstream: str) -> None:
+    headers = {**SERVING, "cache-control": upstream}
+    assert plan_response(CONFIG, "GET", ID, 200, headers).headers["cache-control"] == (
+        "private, max-age=300"
+    )

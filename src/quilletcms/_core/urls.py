@@ -59,8 +59,9 @@ def _header_seconds(retry_after: str | None) -> float:
 
 
 def retry_delay(retry_after: str | None, attempt: int) -> float:
-    """`Retry-After` when it is a positive number, else 250 ms doubling; both capped at 5 s."""
+    """`Retry-After` when it is a positive number, else 250 ms doubling from attempt 0 (a
+    negative attempt counts as 0); both capped at 5 s."""
     seconds = _header_seconds(retry_after)
     if seconds > 0:
         return min(seconds, _MAX_DELAY)
-    return min(_BASE_DELAY * 2 ** min(attempt, _MAX_EXPONENT), _MAX_DELAY)
+    return min(_BASE_DELAY * 2 ** min(max(attempt, 0), _MAX_EXPONENT), _MAX_DELAY)

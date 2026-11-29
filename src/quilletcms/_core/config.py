@@ -74,6 +74,11 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path))
 
 
+def _file_problem(message: str, file: Path) -> ConfigError:
+    """A problem that stops reading the file: reported alone, in the shape of every other."""
+    return ConfigError(message, {"file": str(file), "problems": [message]})
+
+
 def find_config_file(cwd: Path, environ: Mapping[str, str]) -> Path | None:
     """`QUILLET_CONFIG`, else the first of `CONFIG_FILES` found walking up from `cwd`."""
     named = environ.get("QUILLET_CONFIG")
@@ -81,7 +86,7 @@ def find_config_file(cwd: Path, environ: Mapping[str, str]) -> Path | None:
         path = _absolute(cwd / named)
         # Said plainly here, or the file would be reported as "not valid JSON".
         if not path.exists():
-            raise ConfigError(f"QUILLET_CONFIG points at {path}, which does not exist")
+            raise _file_problem(f"QUILLET_CONFIG points at {path}, which does not exist", path)
         return path
     directory = _absolute(cwd)
     while True:
@@ -100,13 +105,14 @@ def _substitute(value: object, environ: Mapping[str, str], file: Path) -> object
         def replace(match: re.Match[str]) -> str:
             name = match.group(1)
             if name in _CREDENTIAL_VARS:
-                raise ConfigError(
+                raise _file_problem(
                     f"${{{name}}} in {file} is refused — credentials are read from the "
-                    "environment directly and may not be substituted into the file"
+                    "environment directly and may not be substituted into the file",
+                    file,
                 )
             found = environ.get(name)
             if found is None:
-                raise ConfigError(f"${{{name}}} in {file} is not set")
+                raise _file_problem(f"${{{name}}} in {file} is not set", file)
             return found
 
         return _VAR.sub(replace, value)
@@ -122,23 +128,24 @@ def _read_config_file(file: Path, environ: Mapping[str, str]) -> dict[str, objec
     try:
         raw: object = json.loads(file.read_text(encoding="utf-8"))
     except OSError as cause:
-        raise ConfigError(f"{file} could not be loaded: {cause}") from None
+        raise _file_problem(f"{file} could not be loaded: {cause}", file) from None
     except ValueError as cause:
-        raise ConfigError(f"{file} is not valid JSON: {cause}") from None
+        raise _file_problem(f"{file} is not valid JSON: {cause}", file) from None
     if not isinstance(raw, dict):
-        raise ConfigError(f"{file} must hold one object")
+        raise _file_problem(f"{file} must hold one object", file)
     # Dropped before substitution: a `${VAR}` the CLI's section relies on is the
     # CLI's to resolve, and must not fail a site that never reads it.
     own = {k: v for k, v in cast(dict[str, object], raw).items() if k not in _CLI_KEYS}
     data = cast(dict[str, object], _substitute(own, environ, file))
     if "key" in data:
-        raise ConfigError(
+        raise _file_problem(
             "key.id and key.secret belong in QUILLET_KEY_ID and QUILLET_KEY_SECRET, "
-            f"not in {file.name}"
+            f"not in {file.name}",
+            file,
         )
     unknown = [k for k in data if k not in _FILE_KEYS]
     if unknown:
-        raise ConfigError(f"{file} has unknown keys: {', '.join(unknown)}")
+        raise _file_problem(f"{file} has unknown keys: {', '.join(unknown)}", file)
     return data
 
 
@@ -175,7 +182,11 @@ def load_config(
     cwd: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> Config:
-    """Code over environment over file over defaults, validated, every problem reported at once."""
+    """Code over environment over file over defaults, validated, every problem reported at once.
+
+    `assets` as an `AssetsConfig` replaces every asset setting; as a mapping it is merged
+    over the file's and the defaults field by field.
+    """
     environ = os.environ if environ is None else environ
     cwd = Path.cwd() if cwd is None else cwd
     file = find_config_file(cwd, environ)
@@ -187,6 +198,7 @@ def load_config(
     }
     merged_assets: dict[str, object] = asdict(AssetsConfig())
     unknown_assets: list[str] = []
+    problems: list[str] = []
 
     if file is not None:
         data = _read_config_file(file, environ)
@@ -196,6 +208,9 @@ def load_config(
         for key in ("locale", "refs"):
             if key in data:
                 values[key] = data[key]
+        for section in ("cache", "retry", "assets"):
+            if section in data and not isinstance(data[section], dict):
+                problems.append(f"{section} must be an object, got {_show(data[section])}")
         for section, name, key in (
             ("cache", "ttl", "cache_ttl"),
             ("retry", "attempts", "retry_attempts"),
@@ -236,14 +251,15 @@ def load_config(
     values.update({k: v for k, v in code.items() if v is not None})
     if isinstance(assets, AssetsConfig):
         merged_assets.update(asdict(assets))
-    elif assets is not None:
+    elif isinstance(assets, Mapping):
         for name, value in assets.items():
             if name in _CODE_ASSET_KEYS:
                 merged_assets[name] = value
             else:
                 unknown_assets.append(name)
+    elif assets is not None:
+        problems.append(f"assets must be an object, got {_show(assets)}")
 
-    problems: list[str] = []
     missing = [
         label
         for key, label in (
@@ -272,6 +288,9 @@ def load_config(
             problems.append(
                 f'{key} must be a slug of lowercase letters, digits and dashes, got "{_show(slug)}"'
             )
+    final_locale = values.get("locale")
+    if final_locale is not None and not isinstance(final_locale, str):
+        problems.append(f"locale must be a string, got {_show(final_locale)}")
     final_refs = values["refs"]
     if not (_is_int(final_refs) and 0 <= cast(int, final_refs) <= 5):
         problems.append(f"refs must be an integer from 0 to 5, got {_show(final_refs)}")

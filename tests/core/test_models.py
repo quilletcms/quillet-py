@@ -214,3 +214,25 @@ def test_model_fields_match_openapi(model: Any, schema: str):
 def test_search_meta_matches_openapi():
     wire = set(schemas["SearchResult"]["properties"]["_meta"]["properties"])
     assert {to_camel(f.name) for f in dataclasses.fields(SearchMeta)} == wire
+
+
+@pytest.mark.parametrize("flag", ["refsTruncated", "preview", "assetsTruncated"])
+def test_a_document_flag_true_on_the_wire_is_true_on_the_model(flag: str):
+    raw = fixture("document.json")
+    raw["_meta"][flag] = True
+    meta = Document.from_wire(raw).meta
+    flags = {
+        "refsTruncated": meta.refs_truncated,
+        "preview": meta.preview,
+        "assetsTruncated": meta.assets_truncated,
+    }
+    assert flags == {name: name == flag for name in flags}
+    assert to_wire(Document.from_wire(raw))["_meta"][flag] is True
+
+
+def test_a_lake_s_assets_truncated_true_on_the_wire_is_true_on_the_model():
+    raw = fixture("lake.json")
+    raw["_meta"]["assetsTruncated"] = True
+    lake = Lake.from_wire(raw)
+    assert lake.meta.assets_truncated is True
+    assert to_wire(lake)["_meta"]["assetsTruncated"] is True

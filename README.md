@@ -229,9 +229,11 @@ draft = q.get("docs/intro", locale="en-US", preview=token)
 draft.meta.preview  # True
 ```
 
-A preview read is never cached. `list` and `walk` pass the token to every request they make, so
-an unpublished document under a listed prefix appears in a walk's results, with
-`meta.published_at` `None` if it has never been published. Passing `at` and `preview` together
+A preview read is never cached. `list` and `tree` take the token and show drafts, with
+`meta.published_at` `None` for a document that has never been published. `walk` passes the token
+to the `get` it makes for every document, and the CMS refuses each one that is not the token's
+own, so a preview walk raises `UnauthorizedError`; list the folder and read the one document the
+token names. Passing `at` and `preview` together
 is refused by the CMS with 422; the SDK forwards what it is given. Minting and verifying a token
 is the CMS's and your preview route's concern — this package only carries the string. Hold it no
 longer than the preview needs, in an httpOnly cookie your route controls.

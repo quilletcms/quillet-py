@@ -1,4 +1,3 @@
-import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 
 import anyio
@@ -13,7 +12,7 @@ from starlette.types import ASGIApp, Message, Scope
 
 from quilletcms import AsyncQuillet, Config, Quillet
 from quilletcms.fastapi import asset_route
-from tests.helpers import Recorder
+from tests.helpers import Broken, Chunks, Recorder
 
 ID = "prv7bbbbbbbbbbbbbbbbbbbbbb"
 CONFIG = Config(
@@ -25,25 +24,6 @@ CONFIG = Config(
 )
 
 Handler = Callable[[httpx.Request], httpx.Response]
-
-
-class Chunks(httpx.AsyncByteStream):
-    """An upstream body that is pulled chunk by chunk, counting what was pulled."""
-
-    def __init__(self, *chunks: bytes) -> None:
-        self.chunks = chunks
-        self.pulled = 0
-        self.exhausted = False
-        self.closed = threading.Event()
-
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        for chunk in self.chunks:
-            self.pulled += 1
-            yield chunk
-        self.exhausted = True
-
-    async def aclose(self) -> None:
-        self.closed.set()
 
 
 def starlette_app(aq: AsyncQuillet) -> ASGIApp:
@@ -193,15 +173,6 @@ def test_closes_the_upstream_when_the_reader_goes_away_early(
 def test_refuses_the_sync_client() -> None:
     with Quillet.from_config(CONFIG) as q, pytest.raises(TypeError, match="AsyncQuillet"):
         asset_route(q)  # type: ignore[arg-type]
-
-
-class Broken(Chunks):
-    """An upstream body whose connection fails after the first chunk."""
-
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        self.pulled += 1
-        yield self.chunks[0]
-        raise httpx.ReadError("connection reset")
 
 
 def http_scope(spec_version: str) -> Scope:

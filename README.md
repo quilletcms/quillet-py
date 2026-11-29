@@ -276,15 +276,15 @@ from quilletcms.django import asset_view
 urlpatterns = [path("media/<str:asset_id>", asset_view())]
 ```
 
-`asset_view(client=None)` returns a view `(request, asset_id)` that answers a
-`StreamingHttpResponse`, and 405 to anything but `GET` and `HEAD`. Wrap it in your own decorator
-(`login_required`, a permission check) to decide who may read.
+`asset_view(client=None)` returns a view `(request, asset_id)` that serves the file, and 405 to
+anything but `GET` and `HEAD`. Wrap it in your own decorator (`login_required`, a permission
+check) to decide who may read.
 
-The view must match the server, because Django streams only when the two agree. `asset_view()`
-with no argument is an **async** view, using `get_async_client()`: right for an ASGI deployment.
-**A WSGI site must pass the sync client**, `asset_view(get_client())`, which makes a sync view;
-an async view under WSGI is not supported. `asset_view(aq)` with your own `AsyncQuillet` is an
-async view over that client.
+`asset_view()` with no argument is an **async** view, using `get_async_client()`, and it streams
+the file under ASGI. Under WSGI, including `manage.py runserver`, it still serves the file but
+reads it into memory first. **To stream on a WSGI deployment, pass the sync client**,
+`asset_view(get_client())`, which makes a sync view. `asset_view(aq)` with your own
+`AsyncQuillet` is an async view over that client.
 
 ```python
 # urls.py, on a WSGI server

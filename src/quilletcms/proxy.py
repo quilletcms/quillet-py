@@ -11,7 +11,7 @@ import logging
 import re
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from urllib.parse import quote_plus
 
@@ -22,11 +22,12 @@ from quilletcms._core.urls import basic_auth
 
 @dataclass(frozen=True)
 class Upstream:
-    """The request to send to the delivery API."""
+    """The request to send to the delivery API. Its `repr` leaves out `headers`, which
+    carry the delivery key."""
 
     method: str
     url: str
-    headers: dict[str, str]
+    headers: dict[str, str] = field(repr=False)
 
 
 @dataclass(frozen=True)

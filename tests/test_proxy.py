@@ -72,6 +72,16 @@ def test_fetches_the_bytes_route_with_the_key_forwarding_w_f_range_and_if_none_m
     }
 
 
+def test_the_upstream_request_never_shows_the_key_in_its_repr() -> None:
+    plan = plan_request(CONFIG, "GET", ID, {}, {})
+    assert isinstance(plan, Upstream)
+    text = repr(plan)
+    token = base64.b64encode(b"app_test:s3cret").decode()
+    for secret in ("app_test", "s3cret", token, "authorization"):
+        assert secret not in text
+    assert plan.headers["authorization"] == f"Basic {token}"
+
+
 def test_forwards_if_range_which_a_resumed_download_sends_with_its_range() -> None:
     plan = upstream(headers={"Range": "bytes=1-2", "If-Range": '"sha"'})
     assert plan.headers["range"] == "bytes=1-2"

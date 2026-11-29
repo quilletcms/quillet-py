@@ -1,17 +1,21 @@
 import asyncio
+import logging
 import sys
+import threading
 import warnings
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import anyio
 import httpx
 import pytest
 from asgiref.sync import iscoroutinefunction
+from django.conf import settings
 from django.core.handlers.asgi import ASGIHandler
 from django.http import HttpResponseForbidden
-from django.test import AsyncClient, Client
+from django.test import AsyncClient, Client, override_settings
 
 import quilletcms.django
 from quilletcms import AsyncQuillet, Config, Quillet
@@ -42,12 +46,18 @@ class Fetched:
     is_async: bool
 
 
-class Site:
-    """The asset view served to a test client: the async view through `AsyncClient` (ASGI)
-    or the sync view through `Client` (WSGI), its upstream answered by a handler."""
+PAIRINGS = ["async-asgi", "sync-wsgi", "async-wsgi"]
+"""The view and the server: the async view through `AsyncClient` (ASGI), the sync view
+through `Client` (WSGI), and the async view through `Client`, where it buffers."""
 
-    def __init__(self, flavour: str, route: Route) -> None:
-        self.flavour = flavour
+
+class Site:
+    """The asset view served to a test client, its upstream answered by a handler."""
+
+    def __init__(self, pairing: str, route: Route) -> None:
+        self.pairing = pairing
+        self.flavour = pairing.split("-")[0]
+        self.buffered = pairing == "async-wsgi"
         self.recorder = Recorder(lambda _: httpx.Response(500))
         self._route = route
         self._opened: list[httpx.Client | httpx.AsyncClient] = []
@@ -85,9 +95,10 @@ class Site:
             self._route(self.view(handler))
 
     async def request(self, method: str, path: str, headers: dict[str, str] | None = None) -> Any:
-        if self.flavour == "async":
+        if self.pairing == "async-asgi":
             return await AsyncClient().generic(method, path, headers=headers)
-        return Client().generic(method, path, headers=headers)
+        # Off the test's event loop, as a WSGI server runs a view.
+        return await asyncio.to_thread(Client().generic, method, path, headers=headers)
 
     async def fetch(self, method: str, path: str, headers: dict[str, str] | None = None) -> Fetched:
         """The response with its body read, failing on any warning while it is read."""
@@ -120,9 +131,9 @@ async def read(res: Any) -> bytes:
     return b"".join(res.streaming_content)
 
 
-@pytest.fixture
-async def site(flavour: str, route: Route) -> AsyncIterator[Site]:
-    built = Site(flavour, route)
+@pytest.fixture(params=PAIRINGS)
+async def site(request: pytest.FixtureRequest, route: Route) -> AsyncIterator[Site]:
+    built = Site(request.param, route)
     yield built
     await built.close()
 
@@ -239,6 +250,13 @@ async def test_streams_the_body_matching_the_server_and_closes_the_upstream_at_t
     body = site.stream(b"one-", b"two-", b"three")
     site.serve(lambda _: httpx.Response(200, stream=body))
     res = await site.request("GET", f"/media/{ID}")
+    if site.buffered:
+        # The async view under WSGI reads the file before it answers: Django could not
+        # stream it from a second event loop.
+        assert not res.streaming
+        assert res.content == b"one-two-three"
+        assert body.closed.is_set()
+        return
     # The async view streams under ASGI, the sync view under WSGI: Django buffers neither.
     assert res.streaming
     assert res.is_async == (site.flavour == "async")
@@ -254,8 +272,12 @@ async def test_closes_the_upstream_when_it_fails_mid_body(site: Site) -> None:
     body = site.broken(b"one-")
     site.serve(lambda _: httpx.Response(200, stream=body))
     res = await site.request("GET", f"/media/{ID}")
-    with pytest.raises(httpx.ReadError):
-        await read(res)
+    if site.buffered:
+        # Nothing has been sent yet, so the reader can be told.
+        assert res.status_code == 502
+    else:
+        with pytest.raises(httpx.ReadError):
+            await read(res)
     assert body.closed.is_set()
 
 
@@ -330,6 +352,39 @@ async def test_the_async_view_closes_the_upstream_when_its_body_is_never_read(
     assert body.pulled == 0
 
 
+class FailsToClose(Chunks):
+    """An upstream body whose connection fails as it is closed."""
+
+    async def aclose(self) -> None:
+        self.closed.set()
+        raise OSError("connection reset")
+
+
+async def test_a_failure_closing_an_unread_upstream_is_logged_without_the_query(
+    route: Route, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = FailsToClose(b"one-")
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=body))
+    ) as http:
+        route(asset_view(AsyncQuillet.from_config(CONFIG, http_client=http, cache=None)))
+        res: Any = await AsyncClient().get(f"/media/{ID}?w=640", headers={"range": "bytes=0-1"})
+        with caplog.at_level(logging.WARNING, logger="quilletcms"):
+            await asyncio.to_thread(res.close)
+            with anyio.fail_after(2):
+                while not caplog.records:
+                    await asyncio.sleep(0)
+    [record] = caplog.records
+    assert record.name == "quilletcms"
+    assert record.levelno == logging.WARNING
+    message = record.getMessage()
+    assert ID in message
+    assert "OSError" in message
+    for hidden in ("w=640", "bytes=0-1", "Basic", "s3cret", "app_test"):
+        assert hidden not in message
+    assert record.exc_info is None
+
+
 async def test_the_async_view_closes_the_upstream_when_the_reader_disconnects_under_asgi(
     route: Route,
 ) -> None:
@@ -391,3 +446,84 @@ async def test_a_sync_client_gives_a_sync_view_and_an_async_client_or_none_an_as
     async with AsyncQuillet.from_config(CONFIG) as aq:
         assert iscoroutinefunction(asset_view(aq))
     assert iscoroutinefunction(asset_view())
+
+
+FILE = bytes(range(256)) * 512
+"""A 128 KiB file: more than one read from a socket."""
+
+
+class Loopback:
+    """A real HTTP server on 127.0.0.1, standing in for the CMS, recording request paths."""
+
+    def __init__(self) -> None:
+        paths: list[str] = []
+        self.paths = paths
+
+        class Serve(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                paths.append(self.path)
+                self.send_response(200)
+                self.send_header("content-type", "application/octet-stream")
+                self.send_header("content-length", str(len(FILE)))
+                self.end_headers()
+                self.wfile.write(FILE)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Serve)
+        self.origin = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
+@pytest.fixture
+def loopback() -> Iterator[Loopback]:
+    server = Loopback()
+    yield server
+    server.close()
+
+
+def test_the_default_async_view_serves_a_file_under_wsgi_from_a_real_upstream(
+    loopback: Loopback, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[AsyncQuillet] = []
+
+    class Recording(AsyncQuillet):
+        def __init__(self, **settings: Any) -> None:
+            super().__init__(**settings)
+            built.append(self)
+
+    monkeypatch.setattr(quilletcms.django, "AsyncQuillet", Recording)
+    quillet = {**settings.QUILLET, "api_url": loopback.origin}
+    with override_settings(QUILLET=quillet), warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res: Any = Client().get(f"/media/{ID}?w=640")
+        # What a WSGI server does with any response: iterate it.
+        body = b"".join(res)
+    assert res.status_code == 200
+    assert body == FILE
+    assert not res.streaming
+    assert res.headers["content-type"] == "application/octet-stream"
+    assert res.headers["content-length"] == str(len(FILE))
+    assert loopback.paths == [f"/d/v1/acme/assets/{ID}?w=640"]
+    # The client made for the view's event loop does not outlive it.
+    [client] = built
+    assert client._http.is_closed  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_the_async_view_under_wsgi_leaves_a_client_it_was_given_open(
+    route: Route,
+) -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=Chunks(b"x")))
+    ) as http:
+        route(asset_view(AsyncQuillet.from_config(CONFIG, http_client=http, cache=None)))
+        res = await asyncio.to_thread(Client().get, f"/media/{ID}")
+        assert res.content == b"x"
+        assert not http.is_closed

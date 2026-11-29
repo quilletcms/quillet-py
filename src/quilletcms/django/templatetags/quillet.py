@@ -21,11 +21,12 @@ from quilletcms.django import get_client
 register = template.Library()
 
 
-def quillet_markdown(value: str | None) -> SafeString:
+def quillet_markdown(value: object) -> SafeString:
     """Markdown to safe HTML with `get_client()`'s asset URLs and heading ids; nothing
-    for `None` or `""`."""
+    for `None` or `""`. A lazy translation string is rendered as the text it stands for."""
+    text = "" if value is None else str(value)
     # The sanitised output is safe as it stands: what `mark_safe` makes of a `str`.
-    return SafeString(get_client().render_markdown(value, heading_ids=True) if value else "")
+    return SafeString(get_client().render_markdown(text, heading_ids=True) if text else "")
 
 
 def quillet_srcset(asset: Mapping[str, Any]) -> str:

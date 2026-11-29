@@ -7,8 +7,8 @@ from quilletcms.django import asset_view
 urlpatterns = [path("media/<str:asset_id>", asset_view())]
 ```
 
-The view must match the server: Django streams only when they agree. `asset_view()` is
-async, for an ASGI deployment; a WSGI site passes `asset_view(get_client())`. Every rule
+`asset_view()` is async and streams under ASGI; under WSGI (`runserver` too) it reads the
+file into memory first, so a WSGI site streams with `asset_view(get_client())`. Every rule
 is in `quilletcms.proxy`; this module moves the bytes. Deciding whether *this reader* may
 see the file is the site's job: wrap the view in the site's own decorator.
 """
@@ -16,10 +16,13 @@ see the file is the site's job: wrap the view in the site's own decorator.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
+from concurrent.futures import Future
 from contextlib import AsyncExitStack, ExitStack
+from functools import partial
 from typing import Protocol, cast
 
 import httpx
@@ -28,6 +31,7 @@ import httpx
 # the request is read through `_Request`, and responses come only from `_bare` and the
 # two `_Proxied` classes.
 from django.conf import settings  # pyright: ignore[reportMissingTypeStubs]
+from django.core.handlers.asgi import ASGIRequest  # pyright: ignore[reportMissingTypeStubs]
 from django.http import (  # pyright: ignore[reportMissingTypeStubs]
     HttpResponse,
     StreamingHttpResponse,
@@ -50,6 +54,7 @@ class _Request(Protocol):
     headers: Mapping[str, str]
 
 
+_log = logging.getLogger("quilletcms")
 _lock = threading.Lock()
 _client: Quillet | None = None
 _async_client: AsyncQuillet | None = None
@@ -124,6 +129,18 @@ def _relay(res: httpx.Response, upstream: ExitStack) -> Iterator[bytes]:
         upstream.close()
 
 
+def _report_close(path: str, closing: Future[None]) -> None:
+    # Nobody awaits the close of an unread upstream, so a failure is logged here: with
+    # the path only, since the query and the headers are the reader's or carry the key.
+    error = None if closing.cancelled() else closing.exception()
+    if error is not None:
+        _log.warning(
+            "quillet asset proxy: closing the upstream for %s failed: %s",
+            path,
+            type(error).__name__,
+        )
+
+
 class _AsyncProxied(StreamingHttpResponse):
     """The upstream body, streamed from an async iterator; the upstream is closed however
     the answer ends — the body finished, the reader gone, or an error."""
@@ -155,7 +172,8 @@ class _AsyncProxied(StreamingHttpResponse):
             super().close()
         finally:
             if not self._res.is_closed and not self._loop.is_closed():
-                asyncio.run_coroutine_threadsafe(self._upstream.aclose(), self._loop)
+                closing = asyncio.run_coroutine_threadsafe(self._upstream.aclose(), self._loop)
+                closing.add_done_callback(partial(_report_close, self._res.url.path))
 
 
 class _Proxied(StreamingHttpResponse):
@@ -175,33 +193,67 @@ class _Proxied(StreamingHttpResponse):
             self._upstream.close()  # The relay never started.
 
 
+def _forget_loop_client(client: AsyncQuillet) -> bool:
+    """Drops `client` from the per-loop clients; whether it was one of them."""
+    loop = asyncio.get_running_loop()
+    with _lock:
+        if _async_clients.get(loop) is not client:
+            return False
+        del _async_clients[loop]
+        return True
+
+
 def _async_view(
     client: AsyncQuillet | None,
 ) -> Callable[[_Request, str], Awaitable[HttpResponseBase]]:
     async def asset(request: _Request, asset_id: str) -> HttpResponseBase:
         q = get_async_client() if client is None else client
-        config = q.config
-        method = request.method
-        plan = plan_request(config, method, asset_id, request.GET, request.headers)
-        if isinstance(plan, Answer):
-            return _bare(plan)
-        upstream = AsyncExitStack()
+        # Outside ASGI, Django runs this view on an event loop that ends when it returns
+        # and would read a streamed body on another, where the upstream is already gone.
+        # So the file is read here, and a client made for this loop is closed with it.
+        buffered = not isinstance(request, ASGIRequest)
         try:
-            res = await upstream.enter_async_context(q.stream(plan.method, plan.url, plan.headers))
-        except httpx.RequestError:
-            await upstream.aclose()
-            return _bare(BAD_GATEWAY)
-        try:
-            answer = plan_response(config, method, asset_id, res.status_code, res.headers)
-            if not answer.send_body:
-                await upstream.aclose()
-                return _bare(answer)
-            return _headers(_AsyncProxied(answer, res, upstream), answer)
-        except BaseException:
-            await upstream.aclose()
-            raise
+            return await _answer_async(q, request, asset_id, buffered)
+        finally:
+            if buffered and _forget_loop_client(q):
+                await q.aclose()
 
     return asset
+
+
+async def _answer_async(
+    q: AsyncQuillet, request: _Request, asset_id: str, buffered: bool
+) -> HttpResponseBase:
+    config = q.config
+    method = request.method
+    plan = plan_request(config, method, asset_id, request.GET, request.headers)
+    if isinstance(plan, Answer):
+        return _bare(plan)
+    upstream = AsyncExitStack()
+    try:
+        res = await upstream.enter_async_context(q.stream(plan.method, plan.url, plan.headers))
+    except httpx.RequestError:
+        await upstream.aclose()
+        return _bare(BAD_GATEWAY)
+    try:
+        answer = plan_response(config, method, asset_id, res.status_code, res.headers)
+        if not answer.send_body:
+            await upstream.aclose()
+            return _bare(answer)
+        if not buffered:
+            return _headers(_AsyncProxied(answer, res, upstream), answer)
+        try:
+            body = b"".join([chunk async for chunk in res.aiter_raw()])
+        except httpx.RequestError:
+            # Nothing has been sent yet, so the reader can be told.
+            return _bare(BAD_GATEWAY)
+        finally:
+            await upstream.aclose()
+        response = HttpResponse(body, status=answer.status, headers=dict(answer.headers))
+        return _headers(response, answer)
+    except BaseException:
+        await upstream.aclose()
+        raise
 
 
 def _sync_view(client: Quillet) -> Callable[[_Request, str], HttpResponseBase]:
@@ -236,8 +288,9 @@ def asset_view(
     """A view `(request, asset_id)` that streams the asset from Quillet, authenticated
     with the client's delivery key; it answers `GET` and `HEAD`, and 405 otherwise.
 
-    Given a `Quillet` it is a sync view, for a WSGI server; given an `AsyncQuillet`, or
-    nothing (then `get_async_client()`), an async view, for an ASGI server.
+    Given a `Quillet` it is a sync view, which streams under WSGI; given an
+    `AsyncQuillet`, or nothing (then `get_async_client()`), an async view, which streams
+    under ASGI and, under WSGI, reads the file into memory before it answers.
     """
     if isinstance(client, Quillet):
         return _sync_view(client)

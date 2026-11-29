@@ -3,8 +3,10 @@ from typing import Any
 
 import httpx
 import pytest
+from django.apps import apps
 from django.template import engines
 from django.utils.html import conditional_escape
+from django.utils.translation import gettext_lazy
 
 import quilletcms.django
 from quilletcms import AssetsConfig, Config, Document, Quillet, asset_url, srcset
@@ -53,6 +55,11 @@ def test_markdown_is_rendered_unescaped_with_heading_ids_and_the_clients_asset_u
     assert html == client.render_markdown(body, heading_ids=True)
 
 
+def test_markdown_of_a_lazy_translation_is_rendered(client: Quillet) -> None:
+    html = render("{{ body|quillet_markdown }}", body=gettext_lazy("## Getting started"))
+    assert html == '<h2 id="getting-started">Getting started</h2>\n'
+
+
 def test_markdown_of_nothing_renders_empty(client: Quillet) -> None:
     assert render("[{{ body|quillet_markdown }}]", body=None) == "[]"
     assert render("[{{ body|quillet_markdown }}]", body="") == "[]"
@@ -80,3 +87,9 @@ def test_a_document_reads_in_a_template(client: Quillet) -> None:
     html = render("{{ doc.meta.version }} {{ doc.content.subtitle }}", doc=doc)
     assert html == "4 Welcome"
     assert render("{{ doc.content.title }}", doc=doc) == conditional_escape(doc.content["title"])
+
+
+def test_the_app_is_labelled_quilletcms() -> None:
+    config = apps.get_app_config("quilletcms")
+    assert config.name == "quilletcms.django"
+    assert render("{{ value|quillet_srcset }}", value={"url": "/media/x"}) == "/media/x"

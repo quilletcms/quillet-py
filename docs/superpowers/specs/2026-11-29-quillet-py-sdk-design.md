@@ -110,7 +110,7 @@ q = Quillet(env="staging", cache_ttl=60)        # code wins
 q = Quillet(assets={"proxy_public": True})
 ```
 
-The resolved configuration is a frozen dataclass, `q.config`. Its `repr` and `asdict` output omit the key secret.
+The resolved configuration is a frozen dataclass, `q.config`. Its `repr` and `public_dict()` omit the key secret (`dataclasses.asdict` cannot).
 
 A client owns an `httpx` client and is meant to be created once per process and reused; `close()` / `aclose()` and the context-manager forms release it. An `http_client=` argument accepts a caller's own `httpx.Client` / `httpx.AsyncClient` (timeouts, proxies, a test transport), which the SDK then does not close.
 
@@ -204,7 +204,7 @@ urlpatterns = [path("media/<str:asset_id>", asset_view())]
 
 `asset_view(client=None)` returns an **async** view when given an `AsyncQuillet` or nothing, and a **sync** view when given a `Quillet`. With no argument it uses `get_async_client()`. Both answer a `StreamingHttpResponse`. Wrap it in the site's own decorator (`login_required`, a permission check) to decide who may read.
 
-The view must match the server, because Django only streams when the two agree: an async view streams under ASGI and a sync view streams under WSGI, while the mismatched pairing still works but Django reads the whole file into memory first and logs its own warning. So the default (async) is right for an ASGI deployment, and a WSGI site passes `asset_view(get_client())`. The README says this in the Django section. Adapter tests cover the async view over ASGI and the sync view over WSGI, each asserting the body is streamed.
+The view must match the server, because Django only streams when the two agree: an async view streams under ASGI and a sync view streams under WSGI. An async view under WSGI reads the file into memory and answers a plain response; a sync view under ASGI is buffered by Django, with its own warning. So the default (async) is right for an ASGI deployment, and a WSGI site passes `asset_view(get_client())`. The README says this in the Django section. Adapter tests cover the async view over ASGI and the sync view over WSGI, each asserting the body is streamed.
 
 `quilletcms.django.get_client()` builds one sync client per process, lazily, from an optional `QUILLET = {...}` dictionary in Django settings (the snake_case keyword arguments of §4) on top of the file and the environment. `get_async_client()` does the same but keeps one client **per running event loop**, because an `httpx.AsyncClient` cannot be shared across loops: under ASGI there is one loop and so one client; under WSGI, where Django gives each async view a fresh loop, each call gets a fresh client and the shared cache is lost — correct, but a reason to use the sync client there.
 

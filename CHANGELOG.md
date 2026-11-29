@@ -14,10 +14,12 @@ The first release.
   `Config.public_dict()`, error messages and logs.
 - An in-memory response cache per client, revalidated with `If-None-Match`; `429` and `503`
   are retried with `Retry-After` or a doubling delay.
-- Answers are frozen dataclasses — `Document`, `Meta`, `Listing`, `FolderNode`, `SearchResult`,
-  `Lake`, `WalkEntry` and their parts — with `content` and lake `fields` left as plain JSON.
+- Answers are dataclasses — `Document`, `Meta`, `Listing`, `FolderNode`, `SearchResult`,
+  `Lake`, `WalkEntry` and their parts — all frozen but `FolderNode`, with `content` and lake
+  `fields` left as plain JSON.
 - Errors: `QuilletError` and `NotFoundError`, `UnauthorizedError`, `RateLimitedError`,
-  `NetworkError`, `ConfigError`, `MissingVariableError`.
+  `NetworkError`, `ConfigError`, `MissingVariableError`; every error from a read or from the
+  configuration is a `QuilletError`, and every one pickles and copies.
 - Assets: `url` rewritten to the site's own `/media/<id>` for private files (`assets.mode`,
   `assets.proxyPublic`), `asset_url`, `signed_url`, `srcset`, and the body helpers `is_asset`,
   `is_ref` and `walk_body`.
@@ -29,4 +31,6 @@ The first release.
 - `interpolate` and `apply_vars` fill `{{ variables }}`; `render_markdown` renders GFM to HTML
   sanitised with GitHub's allow-list, with `heading_ids` matching the anchors search returns
   (`heading_slug`, `heading_slugs`) and `resolve_asset_url` for asset paths in the body.
-- Typed (`py.typed`); Python 3.11 and later; Django 5.2 and later for the Django adapter.
+- Typed (`py.typed`); Python 3.11 and later. Two extras install the frameworks the adapters
+  import: `quilletcms[django]` (Django 5.2 and later) and `quilletcms[fastapi]` (Starlette 1.10
+  and later).

@@ -3,15 +3,19 @@
 The Python read client for [Quillet](https://github.com/quilletcms/quillet-cms)'s delivery API.
 It fetches published content, keeps private files behind your own server, and renders
 `{{ variables }}` and Markdown to safe HTML, from sync code (classic Django views, management
-commands, templates) and from async code (FastAPI, async Django views) alike. Python 3.11+;
-the Django adapter needs Django 5.2 or later.
+commands, templates) and from async code (FastAPI, async Django views) alike. It is the Python
+sibling of the JavaScript SDK, [`@quilletcms/sdk`](https://github.com/quilletcms/quillet-js), and
+reads the same configuration file and environment variables.
+
+## Install
 
 ```bash
 pip install quilletcms
 ```
 
-It is the Python sibling of the JavaScript SDK, [`@quilletcms/sdk`](https://github.com/quilletcms/quillet-js),
-and reads the same configuration file and environment variables.
+Python 3.11 or later. The core needs no web framework. `quilletcms.django` needs Django 5.2 or
+later (`pip install "quilletcms[django]"`), and `quilletcms.fastapi` needs Starlette or FastAPI
+(`pip install "quilletcms[fastapi]"`, which installs Starlette).
 
 ## Configure
 
@@ -47,25 +51,28 @@ the environment overrides the file, the file overrides the defaults**:
 ```python
 from quilletcms import AsyncQuillet, Quillet
 
-q = Quillet()  # the file and the environment
-q = Quillet(env="staging", cache_ttl=60)  # code wins
-q = Quillet(assets={"proxy_public": True})  # assets: mode, path, proxy_public, max_age
-aq = AsyncQuillet(locale="de-DE", retry_attempts=0)
+site = Quillet()  # the file and the environment
+staging = Quillet(env="staging", cache_ttl=60)  # code wins
+proxied = Quillet(assets={"proxy_public": True})  # assets: mode, path, proxy_public, max_age
+german = AsyncQuillet(locale="de-DE", retry_attempts=0)
 ```
 
 The keywords are `api_url`, `project`, `env`, `locale`, `refs`, `key_id`, `key_secret`,
-`cache_ttl`, `assets` and `retry_attempts`. Everything is validated together, and every problem
-is reported in one `ConfigError`; an invalid `api_url` is never echoed back, since a mistyped
-`${…}` could have made it a secret.
+`cache_ttl`, `assets` and `retry_attempts`. An `assets=` mapping is merged over the file's asset
+settings field by field; an `AssetsConfig` replaces them all. The values are validated together,
+and every problem is reported in one `ConfigError`; an invalid `api_url` is never echoed back,
+since a mistyped `${…}` could have made it a secret. A problem with the file itself — it cannot
+be read, is not a JSON object, holds a `key` or an unknown key, or names a `${VAR}` that is unset
+or refused — stops the reading at once and is reported alone.
 
 The secret is kept out of sight:
 
 - The file may not hold a `key`, and may not substitute `${QUILLET_KEY_ID}`,
   `${QUILLET_KEY_SECRET}` or `${QUILLET_MANAGEMENT_KEY}`: credentials are read from the
   environment (or your code) directly.
-- The resolved configuration is a frozen dataclass, `q.config`. Its `repr` leaves out
-  `key_secret`, and `q.config.public_dict()` is every setting but the secret, as plain values —
-  use that to log or show a configuration. `dataclasses.asdict(q.config)` **includes** the
+- The resolved configuration is a frozen dataclass, `client.config`. Its `repr` leaves out
+  `key_secret`, and `client.config.public_dict()` is every setting but the secret, as plain values —
+  use that to log or show a configuration. `dataclasses.asdict(client.config)` **includes** the
   secret.
 - No error message, `details` or log line carries the secret: it is redacted from what the API
   answers.
@@ -78,29 +85,37 @@ configuration resolved beforehand.
 
 ## Read
 
-```python
-from quilletcms import Quillet
+Create the clients once, at module level, and reuse them; the samples below use these two:
 
-with Quillet() as q:
-    hero = q.get("landing/hero", locale="de-DE", vars={"user_name": "Ada"})
-    nav = q.list("docs/", depth=2)
-    tree = q.tree("docs/")
-    for entry in q.walk("docs/"):
-        print(entry.item.title, entry.document.content)  # build a page per document
+```python
+from quilletcms import AsyncQuillet, Quillet
+
+q = Quillet()
+aq = AsyncQuillet()
+
+hero = q.get("landing/hero", locale="de-DE", vars={"user_name": "Ada"})
+nav = q.list("docs/", depth=2)
+tree = q.tree("docs/")
+for entry in q.walk("docs/"):
+    print(entry.item.title, entry.document.content)  # build a page per document
 ```
 
-The async client has the same methods with the same arguments; they are coroutines, and `walk`
-is an async iterator:
+The async client has the same methods with the same arguments. Its reads — `get`, `list`,
+`search`, `lake`, `tree` — are coroutines, and `walk` is an async iterator; `render_markdown`,
+`invalidate` and the `assets` helpers are plain calls on both clients:
 
 ```python
-from quilletcms import AsyncQuillet
-
-
 async def pages() -> None:
-    async with AsyncQuillet() as aq:
-        hero = await aq.get("landing/hero")
-        async for entry in aq.walk("docs/"):
-            print(entry.item.key, entry.document.meta.version)
+    hero = await aq.get("landing/hero")
+    async for entry in aq.walk("docs/"):
+        print(entry.item.key, entry.document.meta.version)
+```
+
+A client used for one job only can be closed when it is done:
+
+```python
+with Quillet() as once:
+    print(once.get("landing/hero").meta.version)
 ```
 
 `get` returns a `Document`: `key`, `locale`, `type`, `content` and `meta`. `content` is the body
@@ -217,7 +232,8 @@ among wire fields. By default a private file's `url` points at your own site, `/
 you mount the proxy there. A public file's `url` stays the CMS's own delivery URL; set
 `assets.proxyPublic` (`proxy_public=True` in code) to serve public files through your host as
 well, so every image is same-origin. Set `assets.mode` to `signed` to skip the proxy: `url` is
-then the API's own signed URL.
+then the API's own signed URL. A private file the delivery key may not read arrives with `url`
+(and `originUrl`) `None`; `asset_url` then answers `None` and `srcset` answers `""`.
 
 ```python
 from quilletcms import asset_url, signed_url, srcset
@@ -259,8 +275,10 @@ app = FastAPI()
 app.add_api_route("/media/{asset_id}", asset_route(aq), methods=["GET", "HEAD"])
 ```
 
-`asset_route(client)` returns an async endpoint that takes a Starlette `Request` and answers a
-streamed response; it needs an `AsyncQuillet`, so the event loop is never blocked. Registered
+`asset_route(client)` returns an async endpoint that takes a Starlette `Request`. A file is
+streamed; the answers without a body (`HEAD`, 304, 404, 405, 502) are plain responses. It needs
+an `AsyncQuillet`, so the event loop is never blocked; given a `Quillet` it raises `TypeError`
+when the route is made. Registered
 with `methods=["GET", "HEAD"]`, other methods get the router's own 405. It uses only Starlette,
 so it mounts in a plain Starlette app too:
 `Route("/media/{asset_id}", asset_route(aq), methods=["GET", "HEAD"])`. Guard it with your own
@@ -277,7 +295,8 @@ urlpatterns = [path("media/<str:asset_id>", asset_view())]
 ```
 
 `asset_view(client=None)` returns a view `(request, asset_id)` that serves the file, and 405 to
-anything but `GET` and `HEAD`. Wrap it in your own decorator (`login_required`, a permission
+anything but `GET` and `HEAD`; the answers without a body (`HEAD`, 304, 404, 405, 502) are plain
+`HttpResponse`s. Wrap it in your own decorator (`login_required`, a permission
 check) to decide who may read.
 
 `asset_view()` with no argument is an **async** view, using `get_async_client()`, and it streams
@@ -319,13 +338,13 @@ heading_slug("Promoting an Environment")  # promoting-an-environment
 written, or pass `missing="empty"` or `missing="throw"` (a `MissingVariableError`). `get`, `walk`
 and `lake` take `vars` and apply them to every string of the body, at any depth, never to an
 asset's fields; `apply_vars(document, vars)` does the same to a `Document` you hold. A boolean is
-written `true` / `false` and a whole float without `.0`, as JavaScript writes them, so one
-document renders the same from either SDK.
+written `true` / `false` and a number as JavaScript's `String(n)` writes it (`2.0` is `2`, `1e-7`
+is `1e-7`), so one document renders the same from either SDK.
 
 **A variable's value is inserted as-is into every string of the body, richtext HTML fields
 included, so escape anything a reader can influence before you pass it as a variable.**
 
-`render_markdown(text, allow_html=False, heading_ids=False, resolve_asset_url=None)` is a plain
+`render_markdown(text, *, allow_html=False, heading_ids=False, resolve_asset_url=None)` is a plain
 synchronous function: CommonMark with tables, strikethrough, task lists, autolinked URLs and
 footnotes. By default raw HTML in the source is removed — not escaped, not kept — and the output
 is sanitised with GitHub's allow-list. **`allow_html=True` turns sanitising off entirely** — raw
@@ -395,7 +414,9 @@ INSTALLED_APPS = [
 
 ## Errors
 
-Every error the package raises is a `QuilletError` with `status`, `code` and `details`:
+Every error from a read or from the configuration is a `QuilletError` with `status`, `code` and
+`details`; the errors pickle and copy with every attribute. The one exception is set-up code:
+`asset_route(...)` given a sync client raises `TypeError` when the route is made.
 
 | Class | When |
 |---|---|
@@ -403,11 +424,15 @@ Every error the package raises is a `QuilletError` with `status`, `code` and `de
 | `UnauthorizedError` | 401 or 403 |
 | `RateLimitedError` | 429, after the retries; `retry_after` is the `Retry-After` header in seconds, or 0 |
 | `NetworkError` | no answer at all (`status` 0); the message names the origin only |
-| `ConfigError` | the configuration is unusable; `details["problems"]` lists every problem |
+| `ConfigError` | the configuration is unusable; `details["problems"]` always lists the problems, `details["file"]` names the file |
 | `MissingVariableError` | `missing="throw"` met an unset variable; `variable`, `key`, `path` say which and where |
 
 `code` is the API's error code (`http_<status>` when it sent none). Any other non-2xx answer is a
 plain `QuilletError`, and so is a 2xx whose body is not a JSON object (`code` `invalid_response`).
+Arguments refused before any request are plain `QuilletError`s with `status` 0: a bad key, prefix
+or lake name (`invalid_key`, `invalid_prefix`, `invalid_lake_name`) and an `at` without a time
+zone (`invalid_at`). Configuration values are validated together and reported in one
+`ConfigError`; a problem with the file itself is reported alone, as soon as it is met.
 
 ```python
 from quilletcms import NotFoundError
@@ -433,22 +458,21 @@ except NotFoundError:
   same sanitising policy and the same heading ids, not the same whitespace or attribute order.
   Footnote ids are `fn1` / `fnref1` rather than `user-content-fn-1`.
 - A `w` or `f` query parameter repeated on a proxied request takes the last value.
-- Numbers in `{{ variables }}` are written as JavaScript writes them, except very small and very
-  large floats in exponent form (`1e-07` where JavaScript writes `1e-7`).
 - An `invalidate()` that races an in-flight revalidation of the same URL does not stick for that
   URL: the revalidation's answer is stored after it.
 
 ## Development
 
 ```bash
-uv sync
+uv sync --locked
 uv run ruff check . && uv run ruff format --check . && uv run pyright
 uv run pytest   # set QUILLET_SMOKE_URL/_PROJECT/_ENV/_KEY_ID/_KEY_SECRET to run the smoke suite too
 ```
 
 A release is published from a tag by the `publish` workflow, run by hand:
 `gh workflow run publish.yml -f tag=v0.1.0`. It checks that the tag is `v` plus the version in
-`pyproject.toml`, runs the checks, builds, and publishes to PyPI through trusted publishing.
+`pyproject.toml`, runs the checks and builds in one job, and publishes the built files to PyPI
+through trusted publishing in a second job that does nothing else.
 
 ## Changelog
 

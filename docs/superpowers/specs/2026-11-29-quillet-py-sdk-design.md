@@ -56,7 +56,7 @@ Chosen by the author of this document on the user's standing instruction to take
 | Repository | `quilletcms/quillet-py` |
 | PyPI distribution | `quilletcms` |
 | Import name | `quilletcms` |
-| First version | `0.1.0` |
+| First version | `1.0.0` |
 | Licence | MIT, as the JS SDK |
 | Python | `>=3.11`; developed on 3.15; CI on 3.11 and 3.15 |
 
@@ -265,7 +265,7 @@ The README covers install, configuration, each read method, assets and the two p
 5. Markdown and sanitiser libraries are required dependencies, not an optional extra.
 6. Python 3.11 floor; Django 5.2+.
 7. `uv`, `hatchling`, `ruff`, `pyright`, `pytest`.
-8. First version `0.1.0`; PyPI trusted publishing.
+8. First version `1.0.0`; PyPI trusted publishing.
 9. Django extras: a settings-based client and three template filters. FastAPI gets the asset route only.
 10. The Django asset view is async by default (right for ASGI); a WSGI site passes the sync client. The async settings client is kept per event loop.
 11. `tree` sorts paths by code point rather than matching `localeCompare`.

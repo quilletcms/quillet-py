@@ -127,6 +127,21 @@ def test_writes_ids_with_raw_html_allowed() -> None:
     assert '<h2 id="a-bxb-b">A <b>x</b> B</h2>' in html
 
 
+def test_puts_ids_on_markdown_headings_not_raw_ones_when_html_is_kept() -> None:
+    # quillet-js: '<div>\n<h2 id="a">A</h2>\n</div>\n<h2>raw</h2>'
+    html = render_markdown(
+        "<div>\n\n## A\n\n</div>\n\n<h2>raw</h2>\n", heading_ids=True, allow_html=True
+    )
+    assert '<h2 id="a">A</h2>' in html
+    assert "<h2>raw</h2>" in html
+
+
+def test_a_raw_top_level_h2_takes_no_slug_when_html_is_kept() -> None:
+    # quillet-js: '<h2 id="a">A</h2>\n<h2>raw</h2>\n<h2 id="b">B</h2>'
+    html = render_markdown("## A\n\n<h2>raw</h2>\n\n## B\n", heading_ids=True, allow_html=True)
+    assert re.findall(r'<h2(?: id="([^"]*)")?>', html) == ["a", "", "b"]
+
+
 # --- rendering --------------------------------------------------------------------------------
 
 
@@ -195,6 +210,22 @@ def test_strips_a_raw_html_block_by_default() -> None:
     assert "<div" not in html
     assert "alert(1)" not in html
     assert "<em>kept</em>" in html
+
+
+def test_strips_raw_html_in_a_footnote_definition() -> None:
+    html = render_markdown('Text[^1]\n\n[^1]: A <b onclick="x()">note</b> <img src=x>.\n')
+    assert "note" in html
+    assert "<b" not in html
+    assert "onclick" not in html
+    assert "<img" not in html
+
+
+def test_strips_raw_html_in_a_table_cell() -> None:
+    html = render_markdown('| a | b |\n| - | - |\n| <i onclick="x()">1</i> | <img src=x> |\n')
+    assert "<td>1</td>" in html
+    assert "<i" not in html
+    assert "<img" not in html
+    assert "onclick" not in html
 
 
 def test_keeps_raw_html_when_allowed() -> None:

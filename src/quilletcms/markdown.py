@@ -153,11 +153,17 @@ def _inline_text(children: Sequence[Token]) -> str:
     return "".join(parts)
 
 
+def _is_boundary(token: Token) -> bool:
+    """A top-level `h2` or `h3`: a section the CMS indexes. One that raw HTML wraps
+    (`<div>` … `## A` … `</div>`) is still top-level, in markdown-it as in remark."""
+    return token.type == "heading_open" and token.level == 0 and token.tag in ("h2", "h3")
+
+
 def _heading_texts(tokens: Sequence[Token]) -> list[str]:
     """The whitespace-collapsed text of each top-level `h2` and `h3`, in order."""
     texts: list[str] = []
     for index, token in enumerate(tokens):
-        if token.type == "heading_open" and token.level == 0 and token.tag in ("h2", "h3"):
+        if _is_boundary(token):
             text = _inline_text(tokens[index + 1].children or [])
             texts.append(_JS_SPACE_RUN.sub(" ", text).strip(_JS_SPACE))
     return texts
@@ -375,10 +381,18 @@ def render_markdown(
     if resolve_asset_url is not None:
         _resolve_assets(tokens, resolve_asset_url)
     _align_cells(tokens)
-    html = _MD.renderer.render(tokens, _MD.options, env)
-    if not allow_html:
-        html = _CLEANER.clean(html)
-    return _write_ids(html, heading_slugs(run.heading_texts)) if heading_ids else html
+    slugs = heading_slugs(run.heading_texts) if heading_ids else None
+    if allow_html:
+        # No sanitiser runs, so the ids go on the Markdown headings' own tokens. Counting
+        # `<h2>`s in the output would count raw HTML's too, and could shift an id onto one.
+        if slugs is not None:
+            boundaries = [token for token in tokens if _is_boundary(token)]
+            for token, slug in zip(boundaries, slugs, strict=True):
+                token.attrSet("id", slug)
+        return _MD.renderer.render(tokens, _MD.options, env)
+    # Raw HTML is gone, so the output's top-level headings are exactly the Markdown ones.
+    html = _CLEANER.clean(_MD.renderer.render(tokens, _MD.options, env))
+    return html if slugs is None else _write_ids(html, slugs)
 
 
 def render_with_default_resolver(

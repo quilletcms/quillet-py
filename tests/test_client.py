@@ -20,8 +20,9 @@ from quilletcms import (
     RateLimitedError,
     ResponseCache,
     UnauthorizedError,
+    load_config,
 )
-from tests.conftest import API, BASE, SECRET, Harness, MakeClient, close, run, streamed
+from tests.conftest import API, BASE, SECRET, Harness, MakeClient, close, collect, run, streamed
 from tests.helpers import fixture, json_response
 
 pytestmark = pytest.mark.anyio
@@ -537,6 +538,57 @@ async def test_a_200_that_is_not_json_is_an_invalid_response(make_client: MakeCl
     assert err.value.status == 200
 
 
+MALFORMED = [
+    ("get", "landing/hero", {}),
+    ("get", "landing/hero", {**DOCUMENT, "_meta": "not an object"}),
+    ("list", "docs/", {}),
+    ("list", "docs/", {**LISTING, "items": 5}),
+    ("search", "promotion", {}),
+    ("search", "promotion", {**RESULTS, "hits": None}),
+    ("lake", "checkout-errors", {}),
+    ("lake", "checkout-errors", {**LAKE, "_meta": {**LAKE["_meta"], "fields": []}}),
+    ("tree", "docs/", {}),
+    ("walk", "docs/", {"items": [{"key": "docs/intro"}]}),
+]
+
+
+async def read(client: Quillet | AsyncQuillet, method: str, arg: str) -> Any:
+    if method == "walk":
+        return await collect(client.walk(arg))
+    return await run(getattr(client, method), arg)
+
+
+@pytest.mark.parametrize(("method", "arg", "body"), MALFORMED)
+async def test_a_200_of_the_wrong_shape_is_an_invalid_response(
+    make_client: MakeClient, method: str, arg: str, body: dict[str, Any]
+):
+    h = make_client(lambda request: json_response(body, headers=ETAG))
+    with pytest.raises(QuilletError) as err:
+        await read(h.client, method, arg)
+    assert type(err.value) is QuilletError
+    assert (err.value.status, err.value.code) == (200, "invalid_response")
+    assert "not an object" not in str(err.value)
+
+
+@pytest.mark.parametrize(("method", "arg", "body"), MALFORMED)
+async def test_a_wrongly_shaped_answer_is_not_stored(
+    make_client: MakeClient, method: str, arg: str, body: dict[str, Any]
+):
+    answers = iter([json_response(body, headers=ETAG)])
+    h = make_client(lambda request: next(answers, None) or answer(request), cache_ttl=60)
+    with pytest.raises(QuilletError):
+        await read(h.client, method, arg)
+    first = len(h.calls)
+    await read(h.client, method, arg)
+    # Asked again, unconditionally: nothing of the bad answer was kept.
+    assert len(h.calls) > first
+    assert "if-none-match" not in h.calls[first].headers
+    # The good answer is stored as usual.
+    again = len(h.calls)
+    await read(h.client, method, arg)
+    assert len(h.calls) == again
+
+
 async def test_an_error_that_is_not_json_keeps_its_status_code(make_client: MakeClient):
     h = make_client(lambda request: httpx.Response(502, content=b"<html>"))
     with pytest.raises(QuilletError) as err:
@@ -815,3 +867,46 @@ def test_sync_one_client_read_from_many_threads(make_client: MakeClient):
     assert errors == []
     assert len(cache) == 5
     assert len(h.calls) == 16 * 50
+
+
+@pytest.mark.parametrize(("method", "arg"), [("get", "landing/hero"), ("lake", "checkout-errors")])
+async def test_a_missing_variable_still_stores_the_answer(
+    make_client: MakeClient, method: str, arg: str
+):
+    h = make_client(answer, cache_ttl=60)
+    with pytest.raises(MissingVariableError):
+        await run(getattr(h.client, method), arg, vars={}, missing="throw")
+    await run(getattr(h.client, method), arg)
+    assert len(h.calls) == 1
+
+
+def test_a_begun_read_s_repr_leaves_out_the_credentials(tmp_path: Path):
+    from quilletcms._core.engine import Engine
+
+    config = load_config(
+        api_url=API,
+        project="site",
+        env="prod",
+        key_id="app_1",
+        key_secret=SECRET,
+        cwd=tmp_path,
+        environ={},
+    )
+    read = Engine(config).begin(f"{BASE}/content/landing/hero", True)
+    assert read.headers["Authorization"].startswith("Basic ")
+    shown = repr(read)
+    token = base64.b64encode(f"app_1:{SECRET}".encode()).decode()
+    for hidden in ("app_1", SECRET, token, "Authorization"):
+        assert hidden not in shown
+
+
+@pytest.mark.parametrize("method", ["list", "search", "walk", "tree"])
+async def test_a_string_of_tags_is_one_tag(make_client: MakeClient, method: str):
+    h = make_client(answer)
+    arg = "promotion" if method == "search" else "docs/"
+    if method == "walk":
+        await collect(h.client.walk(arg, tags="guide", depth=1))
+    else:
+        await run(getattr(h.client, method), arg, tags="guide")
+    tagged = [c.url.params.get("tags") for c in h.calls if "/content/" not in c.url.path]
+    assert tagged and all(tag == "guide" for tag in tagged)

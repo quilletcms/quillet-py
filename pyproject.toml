@@ -10,6 +10,23 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = ["quillet", "cms", "headless-cms", "content", "markdown", "django", "fastapi", "starlette"]
+# No `License ::` classifier: PEP 639 deprecates them beside `license = "MIT"`, which
+# already declares it, and an index may refuse an upload that carries both.
+classifiers = [
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Framework :: Django",
+    "Framework :: FastAPI",
+    "Topic :: Internet :: WWW/HTTP :: Dynamic Content :: Content Management System",
+    "Typing :: Typed",
+]
 dependencies = [
     "httpx>=0.29.0",
     "markdown-it-py>=4.3.0",
@@ -17,6 +34,11 @@ dependencies = [
     "linkify-it-py>=2.2.0",
     "nh3>=0.3.8",
 ]
+
+[project.urls]
+Repository = "https://github.com/quilletcms/quillet-py"
+Documentation = "https://github.com/quilletcms/quillet-py#readme"
+Changelog = "https://github.com/quilletcms/quillet-py/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # What `quilletcms.django` and `quilletcms.fastapi` import; the core needs neither.
@@ -36,6 +58,11 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/quilletcms"]
+
+# The source archive is the package and what building it needs; the repository's
+# workflows, scripts, design documents and tests stay in the repository.
+[tool.hatch.build.targets.sdist]
+only-include = ["src/quilletcms", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
 
 [tool.ruff]
 line-length = 100

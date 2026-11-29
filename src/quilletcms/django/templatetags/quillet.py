@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 # Django ships no type information; its two names here need no more than this.
 from django import template  # pyright: ignore[reportMissingTypeStubs]
@@ -29,14 +29,27 @@ def quillet_markdown(value: object) -> SafeString:
     return SafeString(get_client().render_markdown(text, heading_ids=True) if text else "")
 
 
-def quillet_srcset(asset: Mapping[str, Any]) -> str:
-    """`srcset(asset)`."""
-    return srcset(asset)
+def _asset(value: object) -> Mapping[str, Any] | None:
+    """`value` when it is an asset with a URL to render; a template hands a filter
+    anything, including `""` for a missing variable."""
+    if isinstance(value, Mapping):
+        asset = cast(Mapping[str, Any], value)
+        url = asset.get("url")
+        if isinstance(url, str) and url:
+            return asset
+    return None
 
 
-def quillet_url(asset: Mapping[str, Any], width: int | None = None) -> str:
-    """`asset_url(asset, w=width)`; `""` when the asset has no url."""
-    return asset_url(asset, w=width) or ""
+def quillet_srcset(value: object) -> str:
+    """`srcset(asset)`; `""` for anything that is not an asset with a url."""
+    asset = _asset(value)
+    return "" if asset is None else srcset(asset)
+
+
+def quillet_url(value: object, width: int | None = None) -> str:
+    """`asset_url(asset, w=width)`; `""` for anything that is not an asset with a url."""
+    asset = _asset(value)
+    return "" if asset is None else asset_url(asset, w=width) or ""
 
 
 register.filter("quillet_markdown", quillet_markdown)  # pyright: ignore[reportUnknownMemberType]

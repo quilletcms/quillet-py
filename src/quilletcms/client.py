@@ -18,7 +18,7 @@ import httpx
 
 from quilletcms._core.cache import CacheStore
 from quilletcms._core.config import Config
-from quilletcms._core.engine import DEFAULT, AssetHelpers, At, Default, Engine, Settings
+from quilletcms._core.engine import DEFAULT, AssetHelpers, At, Default, Engine, Settings, T
 from quilletcms._core.interpolate import Missing, Vars
 from quilletcms._core.models import (
     Document,
@@ -78,11 +78,11 @@ class Quillet:
         """A client for an already resolved configuration."""
         return cls(http_client=http_client, cache=cache, _sleep=_sleep, _config=config)
 
-    def _read(self, url: str, cacheable: bool) -> Json:
+    def _read(self, url: str, cacheable: bool, shape: Callable[[Json], T]) -> T:
         engine = self._engine
         read = engine.begin(url, cacheable)
         if read.stored is not None:
-            return read.stored
+            return shape(read.stored)
         attempt = 0
         while True:
             try:
@@ -91,7 +91,7 @@ class Quillet:
                 raise engine.network_error(url, cause) from cause
             wait = engine.retry_after(res.status_code, res.headers, attempt)
             if wait is None:
-                return engine.finish(read, res.status_code, res.headers, res.content)
+                return engine.finish(read, res.status_code, res.headers, res.content, shape)
             res.close()
             self._sleep(wait)
             attempt += 1
@@ -111,7 +111,8 @@ class Quillet:
         url, cacheable = self._engine.get_request(
             key, locale=locale, at=at, preview=preview, refs=refs
         )
-        return self._engine.document(self._read(url, cacheable), vars, missing)
+        doc = self._read(url, cacheable, self._engine.document)
+        return self._engine.document_vars(doc, vars, missing)
 
     def list(
         self,
@@ -127,7 +128,7 @@ class Quillet:
         url, cacheable = self._engine.list_request(
             prefix, locale=locale, at=at, preview=preview, depth=depth, tags=tags
         )
-        return self._engine.listing(self._read(url, cacheable))
+        return self._read(url, cacheable, self._engine.listing)
 
     def search(
         self,
@@ -143,7 +144,7 @@ class Quillet:
         url, cacheable = self._engine.search_request(
             q, locale=locale, prefix=prefix, tags=tags, limit=limit, offset=offset
         )
-        return self._engine.search_result(self._read(url, cacheable))
+        return self._read(url, cacheable, self._engine.search_result)
 
     def lake(
         self,
@@ -155,7 +156,8 @@ class Quillet:
     ) -> Lake:
         """A published data lake in one request. No `at`, `preview` or `refs`."""
         url, cacheable = self._engine.lake_request(name, locale=locale)
-        return self._engine.lake(self._read(url, cacheable), name, vars, missing)
+        lake = self._read(url, cacheable, self._engine.lake)
+        return self._engine.lake_vars(lake, name, vars, missing)
 
     def _listings_under(
         self,

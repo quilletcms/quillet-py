@@ -3,6 +3,8 @@ name: publish
 # (quilletcms/quillet-py), this workflow (publish.yml) and the environment `pypi`
 # registered as a trusted publisher — a pending publisher on pypi.org, while the project
 # does not exist yet. Publishing uses GitHub's OIDC identity: there is no token to store.
+# In the repository's settings, give the `pypi` environment a required reviewer and
+# restrict its deployment branches to `main`, so no run publishes without a person's yes.
 #
 # Publishes the tag it is given, and only when asked; pushing a tag publishes nothing.
 # The build runs the checks without publishing rights; only the publish job, which runs

@@ -6,7 +6,6 @@ import dataclasses
 import math
 import re
 from collections.abc import Mapping
-from decimal import Decimal
 from typing import Literal, cast
 
 from quilletcms._core.body import is_asset
@@ -55,11 +54,15 @@ def _js_number(value: float) -> str:
     1e21 and in exponent form (`1e-7`, `1.5e+300`) outside it."""
     if value == 0:
         return "0"  # -0 included
-    sign, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
-    del sign
-    digits = "".join(map(str, digit_tuple))
+    # `repr` is the shortest round-trip form, as JavaScript's is; it is read as text, so
+    # nothing depends on the thread's `decimal` context.
+    mantissa, _, power = repr(abs(value)).partition("e")
+    whole, _, fraction = mantissa.partition(".")
+    significant = (whole + fraction).lstrip("0")
+    digits = significant.rstrip("0")
+    exponent = int(power or 0) - len(fraction) + len(significant) - len(digits)
     k = len(digits)
-    n = k + cast(int, exponent)  # the decimal point sits after the n-th digit
+    n = k + exponent  # the decimal point sits after the n-th digit
     out = "-" if value < 0 else ""
     if k <= n <= 21:
         return out + digits + "0" * (n - k)

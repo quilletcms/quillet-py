@@ -1,4 +1,5 @@
 import dataclasses
+import decimal
 from typing import Any
 
 import pytest
@@ -127,26 +128,37 @@ def test_apply_vars_names_the_document_and_path_when_told_to_throw():
 
 
 # Each expectation is what `node -e 'console.log(String(x))'` prints.
-@pytest.mark.parametrize(
-    ("value", "written"),
-    [
-        (0.00001, "0.00001"),
-        (0.000001, "0.000001"),
-        (1e-7, "1e-7"),
-        (1.5e-7, "1.5e-7"),
-        (1e21, "1e+21"),
-        (123e18, "123000000000000000000"),
-        (123456789.125, "123456789.125"),
-        (-0.5, "-0.5"),
-        (-0.0, "0"),
-        (0.1 + 0.2, "0.30000000000000004"),
-        (1.5e300, "1.5e+300"),
-        (2e-300, "2e-300"),
-        (1.7976931348623157e308, "1.7976931348623157e+308"),
-        (5e-324, "5e-324"),
-        (float("nan"), "NaN"),
-        (float("-inf"), "-Infinity"),
-    ],
-)
+JS_NUMBERS = [
+    (0.00001, "0.00001"),
+    (0.000001, "0.000001"),
+    (1e-7, "1e-7"),
+    (1.5e-7, "1.5e-7"),
+    (1e21, "1e+21"),
+    (123e18, "123000000000000000000"),
+    (123456789.125, "123456789.125"),
+    (-0.5, "-0.5"),
+    (-0.0, "0"),
+    (0.1 + 0.2, "0.30000000000000004"),
+    (1.5e300, "1.5e+300"),
+    (2e-300, "2e-300"),
+    (1.7976931348623157e308, "1.7976931348623157e+308"),
+    (5e-324, "5e-324"),
+    (float("nan"), "NaN"),
+    (float("-inf"), "-Infinity"),
+]
+
+
+@pytest.mark.parametrize(("value", "written"), JS_NUMBERS)
 def test_floats_are_written_as_javascript_writes_them(value: float, written: str):
     assert interpolate("{{ n }}", {"n": value}) == written
+
+
+@pytest.mark.parametrize("setting", ["precision", "inexact"])
+@pytest.mark.parametrize(("value", "written"), JS_NUMBERS)
+def test_floats_ignore_the_thread_s_decimal_context(setting: str, value: float, written: str):
+    with decimal.localcontext() as context:
+        if setting == "precision":
+            context.prec = 3
+        else:
+            context.traps[decimal.Inexact] = True
+        assert interpolate("{{ n }}", {"n": value}) == written

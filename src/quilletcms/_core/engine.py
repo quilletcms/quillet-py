@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict, TypeVar, cast
 from urllib.parse import urlsplit
 
 from quilletcms._core.assets import asset_url, convert_assets, proxy_path, signed_url, srcset
@@ -26,6 +26,12 @@ from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_
 from quilletcms._core.keys import assert_key, assert_lake_name, assert_prefix
 from quilletcms._core.models import Document, Json, Lake, Listing, SearchResult
 from quilletcms._core.urls import Query, basic_auth, delivery_url, retry_delay
+
+T = TypeVar("T")
+
+# What `from_wire` can raise on a body of the wrong shape: a missing key, a field of the
+# wrong type, a list where an object belongs, a value a constructor refuses.
+_WRONG_SHAPE = (KeyError, TypeError, AttributeError, ValueError)
 
 At = datetime | str | None
 """An instant to read as of: a timezone-aware `datetime`, or a string sent as written."""
@@ -77,7 +83,7 @@ class Begun:
 
     url: str
     cacheable: bool
-    headers: dict[str, str]
+    headers: dict[str, str] = dataclasses.field(repr=False)  # the Authorization value
     stored: Json | None = None
     entry: CacheEntry | None = None
 
@@ -96,7 +102,10 @@ def _header(headers: Mapping[str, str], name: str) -> str | None:
 
 
 def _tags(tags: Sequence[str] | None) -> str | None:
-    return None if tags is None else ",".join(tags)
+    # A `str` is a `Sequence[str]` too: `tags="guide"` is one tag, not five letters.
+    if tags is None or isinstance(tags, str):
+        return tags
+    return ",".join(tags)
 
 
 class Engine:
@@ -236,16 +245,25 @@ class Engine:
             return None
         return retry_delay(_header(headers, "retry-after"), attempt)
 
-    def finish(self, read: Begun, status: int, headers: Mapping[str, str], body: bytes) -> Json:
-        """The parsed answer (stored when cacheable), or an error. A 304 answers the entry
-        the read began with — even if the store has dropped it since — and stores it
-        again, so its freshness restarts; a 304 with no entry is an error."""
+    def finish(
+        self,
+        read: Begun,
+        status: int,
+        headers: Mapping[str, str],
+        body: bytes,
+        shape: Callable[[Json], T],
+    ) -> T:
+        """The answer, parsed and passed through `shape` (stored when cacheable), or an
+        error. A 304 answers the entry the read began with — even if the store has dropped
+        it since — and stores it again, so its freshness restarts; a 304 with no entry is
+        an error. A body `shape` cannot read is an `invalid_response` and is never stored,
+        so only answers that were read once are ever answered from the store."""
         store = self._store(read.cacheable)
         url = read.url
         if status == 304 and store is not None and read.entry is not None:
             entry = read.entry
             store.set(url, entry.body, entry.etag)
-            return copy.deepcopy(entry.body)
+            return shape(copy.deepcopy(entry.body))
         if not 200 <= status < 300:
             raise error_from_response(status, headers, body, self.config.key_secret)
         try:
@@ -259,10 +277,19 @@ class Engine:
                 code="invalid_response",
             )
         answer = cast(dict[str, Json], parsed)
+        # Copied before shaping, so the store keeps the body exactly as it arrived.
+        kept = copy.deepcopy(answer) if store is not None else None
+        try:
+            shaped = shape(answer)
+        except _WRONG_SHAPE:
+            raise QuilletError(
+                f"Quillet answered {status} with a body that is not the expected shape",
+                status=status,
+                code="invalid_response",
+            ) from None
         if store is not None:
-            # The store takes the copy, so the caller keeps the body just parsed.
-            store.set(url, copy.deepcopy(answer), _header(headers, "etag"))
-        return answer
+            store.set(url, kept, _header(headers, "etag"))
+        return shaped
 
     def network_error(self, url: str, cause: BaseException) -> NetworkError:
         """A request that got no answer, naming the origin and nothing more."""
@@ -273,13 +300,17 @@ class Engine:
 
     # --- shaping ------------------------------------------------------------------------
 
-    def document(self, raw: Json, vars: Vars | None, missing: Missing) -> Document:
-        """A delivered document with its assets converted, then `vars` applied."""
+    # A client reads an answer through one of these as it arrives, before it is stored;
+    # `vars` are applied afterwards, so a missing variable never keeps an answer out.
+
+    def document(self, raw: Json) -> Document:
+        """A delivered document with its assets converted."""
         doc = Document.from_wire(raw)
-        converted = dataclasses.replace(
-            doc, content=convert_assets(doc.content, self.config.assets)
-        )
-        return converted if vars is None else apply_vars(converted, vars, missing)
+        return dataclasses.replace(doc, content=convert_assets(doc.content, self.config.assets))
+
+    def document_vars(self, doc: Document, vars: Vars | None, missing: Missing) -> Document:
+        """`doc` with `vars` applied."""
+        return doc if vars is None else apply_vars(doc, vars, missing)
 
     def listing(self, raw: Json) -> Listing:
         """A delivered listing."""
@@ -289,13 +320,18 @@ class Engine:
         """A delivered page of search hits."""
         return SearchResult.from_wire(raw)
 
-    def lake(self, raw: Json, name: str, vars: Vars | None, missing: Missing) -> Lake:
-        """A lake with its fields' assets converted, then `vars` applied; a missing
-        variable is reported as `_lakes/<name>` at its path in `fields`."""
+    def lake(self, raw: Json) -> Lake:
+        """A lake with its fields' assets converted."""
         lake = Lake.from_wire(raw)
         fields = convert_assets(lake.fields, self.config.assets)
-        if vars is not None:
-            fields = interpolate_value(fields, vars, missing, key=f"_lakes/{name}")
+        return dataclasses.replace(lake, fields=cast(dict[str, Json], fields))
+
+    def lake_vars(self, lake: Lake, name: str, vars: Vars | None, missing: Missing) -> Lake:
+        """`lake` with `vars` applied; a missing variable is reported as `_lakes/<name>` at
+        its path in `fields`."""
+        if vars is None:
+            return lake
+        fields = interpolate_value(lake.fields, vars, missing, key=f"_lakes/{name}")
         return dataclasses.replace(lake, fields=cast(dict[str, Json], fields))
 
     def invalidate(self, key: str | None = None) -> None:

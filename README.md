@@ -424,11 +424,12 @@ Every error from a read or from the configuration is a `QuilletError` with `stat
 | `UnauthorizedError` | 401 or 403 |
 | `RateLimitedError` | 429, after the retries; `retry_after` is the `Retry-After` header in seconds, or 0 |
 | `NetworkError` | no answer at all (`status` 0); the message names the origin only |
-| `ConfigError` | the configuration is unusable; `details["problems"]` always lists the problems, `details["file"]` names the file |
+| `ConfigError` | the configuration is unusable; `details["problems"]` always lists the problems; `details["file"]` names the file, or is `None` when no config file was found |
 | `MissingVariableError` | `missing="throw"` met an unset variable; `variable`, `key`, `path` say which and where |
 
 `code` is the API's error code (`http_<status>` when it sent none). Any other non-2xx answer is a
-plain `QuilletError`, and so is a 2xx whose body is not a JSON object (`code` `invalid_response`).
+plain `QuilletError`, and so is a 2xx whose body is not a JSON object, or not the shape the route
+answers (`code` `invalid_response`); such a body is never cached.
 Arguments refused before any request are plain `QuilletError`s with `status` 0: a bad key, prefix
 or lake name (`invalid_key`, `invalid_prefix`, `invalid_lake_name`) and an `at` without a time
 zone (`invalid_at`). Configuration values are validated together and reported in one
@@ -476,7 +477,7 @@ through trusted publishing in a second job that does nothing else.
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md).
+See [CHANGELOG.md](https://github.com/quilletcms/quillet-py/blob/main/CHANGELOG.md).
 
 ## Licence
 

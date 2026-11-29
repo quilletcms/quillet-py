@@ -93,3 +93,15 @@ def test_the_app_is_labelled_quilletcms() -> None:
     config = apps.get_app_config("quilletcms")
     assert config.name == "quilletcms.django"
     assert render("{{ value|quillet_srcset }}", value={"url": "/media/x"}) == "/media/x"
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", {}, {"url": None}, {"url": ""}, {"url": 5}, ["x"], "a string", 7]
+)
+def test_url_and_srcset_answer_nothing_for_what_is_not_an_asset(value: object) -> None:
+    html = render("[{{ v|quillet_url:640 }}][{{ v|quillet_srcset }}]", v=value)
+    assert html == "[][]"
+
+
+def test_url_and_srcset_answer_nothing_for_a_missing_variable() -> None:
+    assert render("[{{ nope|quillet_url:640 }}][{{ nope.image|quillet_srcset }}]") == "[][]"

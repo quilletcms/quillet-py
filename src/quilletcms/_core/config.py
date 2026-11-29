@@ -1,0 +1,320 @@
+"""The resolved configuration: code over environment over file over defaults, validated at once."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from quilletcms._core.errors import ConfigError
+
+
+@dataclass(frozen=True)
+class AssetsConfig:
+    """How asset URLs in the content are rewritten and served."""
+
+    mode: Literal["proxy", "signed"] = "proxy"
+    path: str = "/media"
+    proxy_public: bool = False
+    max_age: int = 300
+
+
+@dataclass(frozen=True)
+class Config:
+    """Everything a client is built from. The key secret is left out of `repr` and `public_dict`."""
+
+    api_url: str
+    project: str
+    env: str
+    key_id: str
+    key_secret: str = field(repr=False)
+    locale: str | None = None
+    refs: int = 3
+    cache_ttl: float = 0
+    assets: AssetsConfig = field(default_factory=AssetsConfig)
+    retry_attempts: int = 2
+
+    def public_dict(self) -> dict[str, Any]:
+        """Every setting but `key_secret`, as plain values."""
+        out = asdict(self)
+        del out["key_secret"]
+        return out
+
+
+CONFIG_FILES = (".quilletrc", ".quilletrc.json")
+
+_FILE_KEYS = frozenset({"apiUrl", "project", "env", "locale", "refs", "cache", "assets", "retry"})
+# The Quillet CLI keeps its own settings under these keys in the same file.
+# They are accepted and ignored: their contents are the CLI's business.
+_CLI_KEYS = frozenset({"sync"})
+# The file's camelCase asset keys, and the `assets=` keyword's snake_case ones.
+_FILE_ASSET_KEYS = {
+    "mode": "mode",
+    "path": "path",
+    "proxyPublic": "proxy_public",
+    "maxAge": "max_age",
+}
+_CODE_ASSET_KEYS = frozenset(_FILE_ASSET_KEYS.values())
+# The API's own slug shape, for `project` and `env`.
+_SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
+_ORIGIN = re.compile(r"https?://[^/?#]+")
+_ASSET_PATH = re.compile(r"/[^?#]*[^/?#]")
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# Variables the file may not read. A `${QUILLET_KEY_SECRET}` in the file would copy
+# a credential into a value that is printed in error messages, logged, or sent as
+# `apiUrl`; the SDK reads these from the environment itself.
+_CREDENTIAL_VARS = frozenset({"QUILLET_KEY_SECRET", "QUILLET_KEY_ID", "QUILLET_MANAGEMENT_KEY"})
+
+
+def _absolute(path: Path) -> Path:
+    return Path(os.path.abspath(path))
+
+
+def find_config_file(cwd: Path, environ: Mapping[str, str]) -> Path | None:
+    """`QUILLET_CONFIG`, else the first of `CONFIG_FILES` found walking up from `cwd`."""
+    named = environ.get("QUILLET_CONFIG")
+    if named:
+        path = _absolute(cwd / named)
+        # Said plainly here, or the file would be reported as "not valid JSON".
+        if not path.exists():
+            raise ConfigError(f"QUILLET_CONFIG points at {path}, which does not exist")
+        return path
+    directory = _absolute(cwd)
+    while True:
+        for name in CONFIG_FILES:
+            candidate = directory / name
+            if candidate.exists():
+                return candidate
+        if directory.parent == directory:
+            return None
+        directory = directory.parent
+
+
+def _substitute(value: object, environ: Mapping[str, str], file: Path) -> object:
+    if isinstance(value, str):
+
+        def replace(match: re.Match[str]) -> str:
+            name = match.group(1)
+            if name in _CREDENTIAL_VARS:
+                raise ConfigError(
+                    f"${{{name}}} in {file} is refused — credentials are read from the "
+                    "environment directly and may not be substituted into the file"
+                )
+            found = environ.get(name)
+            if found is None:
+                raise ConfigError(f"${{{name}}} in {file} is not set")
+            return found
+
+        return _VAR.sub(replace, value)
+    if isinstance(value, list):
+        return [_substitute(item, environ, file) for item in cast(list[object], value)]
+    if isinstance(value, dict):
+        items = cast(dict[str, object], value).items()
+        return {k: _substitute(v, environ, file) for k, v in items}
+    return value
+
+
+def _read_config_file(file: Path, environ: Mapping[str, str]) -> dict[str, object]:
+    try:
+        raw: object = json.loads(file.read_text(encoding="utf-8"))
+    except OSError as cause:
+        raise ConfigError(f"{file} could not be loaded: {cause}") from None
+    except ValueError as cause:
+        raise ConfigError(f"{file} is not valid JSON: {cause}") from None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{file} must hold one object")
+    # Dropped before substitution: a `${VAR}` the CLI's section relies on is the
+    # CLI's to resolve, and must not fail a site that never reads it.
+    own = {k: v for k, v in cast(dict[str, object], raw).items() if k not in _CLI_KEYS}
+    data = cast(dict[str, object], _substitute(own, environ, file))
+    if "key" in data:
+        raise ConfigError(
+            "key.id and key.secret belong in QUILLET_KEY_ID and QUILLET_KEY_SECRET, "
+            f"not in {file.name}"
+        )
+    unknown = [k for k in data if k not in _FILE_KEYS]
+    if unknown:
+        raise ConfigError(f"{file} has unknown keys: {', '.join(unknown)}")
+    return data
+
+
+def _show(value: object) -> str:
+    """A value as the JS SDK's messages print it."""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def load_config(
+    *,
+    api_url: str | None = None,
+    project: str | None = None,
+    env: str | None = None,
+    locale: str | None = None,
+    refs: int | None = None,
+    key_id: str | None = None,
+    key_secret: str | None = None,
+    cache_ttl: float | None = None,
+    assets: Mapping[str, Any] | AssetsConfig | None = None,
+    retry_attempts: int | None = None,
+    cwd: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Config:
+    """Code over environment over file over defaults, validated, every problem reported at once."""
+    environ = os.environ if environ is None else environ
+    cwd = Path.cwd() if cwd is None else cwd
+    file = find_config_file(cwd, environ)
+
+    values: dict[str, object] = {
+        "refs": 3,
+        "cache_ttl": 0,
+        "retry_attempts": 2,
+    }
+    merged_assets: dict[str, object] = asdict(AssetsConfig())
+    unknown_assets: list[str] = []
+
+    if file is not None:
+        data = _read_config_file(file, environ)
+        for name, key in (("apiUrl", "api_url"), ("project", "project"), ("env", "env")):
+            if name in data:
+                values[key] = data[name]
+        for key in ("locale", "refs"):
+            if key in data:
+                values[key] = data[key]
+        for section, name, key in (
+            ("cache", "ttl", "cache_ttl"),
+            ("retry", "attempts", "retry_attempts"),
+        ):
+            part = data.get(section)
+            if isinstance(part, dict) and name in part:
+                values[key] = cast(dict[str, object], part)[name]
+        file_assets = data.get("assets")
+        if isinstance(file_assets, dict):
+            for name, value in cast(dict[str, object], file_assets).items():
+                if name in _FILE_ASSET_KEYS:
+                    merged_assets[_FILE_ASSET_KEYS[name]] = value
+                else:
+                    unknown_assets.append(name)
+
+    for variable, key in (
+        ("QUILLET_API_URL", "api_url"),
+        ("QUILLET_PROJECT", "project"),
+        ("QUILLET_ENV", "env"),
+        ("QUILLET_LOCALE", "locale"),
+        ("QUILLET_KEY_ID", "key_id"),
+        ("QUILLET_KEY_SECRET", "key_secret"),
+    ):
+        if environ.get(variable):
+            values[key] = environ[variable]
+
+    code: dict[str, object] = {
+        "api_url": api_url,
+        "project": project,
+        "env": env,
+        "locale": locale,
+        "refs": refs,
+        "key_id": key_id,
+        "key_secret": key_secret,
+        "cache_ttl": cache_ttl,
+        "retry_attempts": retry_attempts,
+    }
+    values.update({k: v for k, v in code.items() if v is not None})
+    if isinstance(assets, AssetsConfig):
+        merged_assets.update(asdict(assets))
+    elif assets is not None:
+        for name, value in assets.items():
+            if name in _CODE_ASSET_KEYS:
+                merged_assets[name] = value
+            else:
+                unknown_assets.append(name)
+
+    problems: list[str] = []
+    missing = [
+        label
+        for key, label in (
+            ("api_url", "apiUrl (QUILLET_API_URL)"),
+            ("project", "project (QUILLET_PROJECT)"),
+            ("env", "env (QUILLET_ENV)"),
+            ("key_id", "key.id (QUILLET_KEY_ID)"),
+            ("key_secret", "key.secret (QUILLET_KEY_SECRET)"),
+        )
+        if not values.get(key)
+    ]
+    if missing:
+        problems.append(
+            f"missing: {', '.join(missing)} — set those variables, "
+            "or put apiUrl, project and env in the config file"
+        )
+
+    # The value is never printed: a mistyped `${…}` could have made it a secret.
+    where = f"check {file}" if file else "check QUILLET_API_URL or the Quillet() call"
+    url = values.get("api_url")
+    if url and not (isinstance(url, str) and _ORIGIN.fullmatch(url.rstrip("/"))):
+        problems.append(f"apiUrl must be an origin like https://cms.example.com — {where}")
+    for key in ("project", "env"):
+        slug = values.get(key)
+        if slug and not (isinstance(slug, str) and _SLUG.fullmatch(slug)):
+            problems.append(
+                f'{key} must be a slug of lowercase letters, digits and dashes, got "{_show(slug)}"'
+            )
+    final_refs = values["refs"]
+    if not (_is_int(final_refs) and 0 <= cast(int, final_refs) <= 5):
+        problems.append(f"refs must be an integer from 0 to 5, got {_show(final_refs)}")
+    ttl = values["cache_ttl"]
+    if not (_is_number(ttl) and cast(float, ttl) >= 0):
+        problems.append(f"cache.ttl must be zero or more seconds, got {_show(ttl)}")
+    mode = merged_assets["mode"]
+    if mode not in ("proxy", "signed"):
+        problems.append(f'assets.mode must be proxy or signed, got "{_show(mode)}"')
+    path = merged_assets["path"]
+    if not (isinstance(path, str) and (path == "/" or _ASSET_PATH.fullmatch(path))):
+        problems.append(f'assets.path must start with / and not end with one, got "{_show(path)}"')
+    proxy_public = merged_assets["proxy_public"]
+    if not isinstance(proxy_public, bool):
+        problems.append(f"assets.proxyPublic must be true or false, got {_show(proxy_public)}")
+    max_age = merged_assets["max_age"]
+    if not (_is_int(max_age) and cast(int, max_age) >= 0):
+        problems.append(f"assets.maxAge must be zero or more seconds, got {_show(max_age)}")
+    problems.extend(f"assets.{name} is not an option" for name in unknown_assets)
+    attempts = values["retry_attempts"]
+    if not (_is_int(attempts) and cast(int, attempts) >= 0):
+        problems.append(f"retry.attempts must be zero or more, got {_show(attempts)}")
+
+    if problems:
+        raise ConfigError(
+            f"Quillet configuration is not usable — {'; '.join(problems)}",
+            {"file": str(file) if file else None, "problems": problems},
+        )
+
+    return Config(
+        api_url=cast(str, values["api_url"]).rstrip("/"),
+        project=cast(str, values["project"]),
+        env=cast(str, values["env"]),
+        key_id=cast(str, values["key_id"]),
+        key_secret=cast(str, values["key_secret"]),
+        locale=cast("str | None", values.get("locale")) or None,
+        refs=cast(int, final_refs),
+        cache_ttl=cast(float, ttl),
+        assets=AssetsConfig(
+            mode=cast(Literal["proxy", "signed"], mode),
+            path=cast(str, path),
+            proxy_public=cast(bool, proxy_public),
+            max_age=cast(int, max_age),
+        ),
+        retry_attempts=cast(int, attempts),
+    )

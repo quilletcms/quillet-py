@@ -52,6 +52,8 @@ dev = [
     "pytest",
     "anyio",
     "django",
+    "django-stubs",
+    "mypy",
     "starlette",
     "fastapi",
 ]
@@ -71,9 +73,15 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pyright]
-include = ["src"]
+# `tests/typecheck` holds the README's route examples, checked against `django-stubs`.
+include = ["src", "tests/typecheck"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
+
+# The same examples, checked by mypy too: what a Django site's own checker would say.
+[tool.mypy]
+files = ["tests/typecheck"]
+strict = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

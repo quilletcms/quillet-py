@@ -1,4 +1,4 @@
-"""`Quillet`, the sync delivery client over `httpx.Client` (spec §5).
+"""`Quillet`, the sync delivery client over `httpx.Client`.
 
 Every rule lives in `Engine` and `_core.tree`; this module only sends requests and sleeps.
 """

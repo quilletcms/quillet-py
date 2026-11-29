@@ -1,4 +1,4 @@
-"""`{{ variable }}` interpolation in strings, delivered bodies and whole documents (spec §7)."""
+"""`{{ variable }}` interpolation in strings, delivered bodies and whole documents."""
 
 from __future__ import annotations
 

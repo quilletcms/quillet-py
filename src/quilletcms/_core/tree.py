@@ -63,7 +63,7 @@ def _without_slash(path: str) -> str:
 
 
 def _by_order_then_path(node: FolderNode) -> tuple[float, str]:
-    # Paths compare by code point, where the JS SDK uses `localeCompare` (spec §5).
+    # Paths compare by code point, where the JS SDK uses `localeCompare`.
     return (math.inf if node.order is None else node.order, node.path)
 
 

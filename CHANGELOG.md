@@ -12,6 +12,7 @@
   `Retry-After` counts only as a number of seconds and is capped at five seconds too; the
   proxy's bare answers, `Cache-Control: no-store`, with `Allow` on the 405; the async client's
   `aclose()`; and the `cwd` and `environ` keywords.
+- The source archive's `.gitignore` lists only what the project's own tools leave behind.
 
 ## 1.0.0
 

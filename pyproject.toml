@@ -62,7 +62,7 @@ dev = [
 packages = ["src/quilletcms"]
 
 # The source archive is the package and what building it needs; the repository's
-# workflows, scripts, design documents and tests stay in the repository.
+# workflows, scripts and tests stay in the repository.
 [tool.hatch.build.targets.sdist]
 only-include = ["src/quilletcms", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
 

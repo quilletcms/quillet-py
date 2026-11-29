@@ -1,5 +1,5 @@
 """The private-file proxy as a Django view, clients built from settings, and template
-filters (spec §6.1). Add `"quilletcms.django"` to `INSTALLED_APPS` for `{% load quillet %}`.
+filters. Add `"quilletcms.django"` to `INSTALLED_APPS` for `{% load quillet %}`.
 
 ```python
 # urls.py
@@ -291,6 +291,11 @@ def asset_view(client: Quillet) -> Callable[..., HttpResponseBase]: ...
 def asset_view(
     client: AsyncQuillet | None = None,
 ) -> Callable[..., Coroutine[Any, Any, HttpResponseBase]]: ...
+# A client typed as either kind, for code that passes the function itself along.
+@overload
+def asset_view(
+    client: Quillet | AsyncQuillet | None,
+) -> Callable[..., HttpResponseBase] | Callable[..., Coroutine[Any, Any, HttpResponseBase]]: ...
 def asset_view(
     client: Quillet | AsyncQuillet | None = None,
 ) -> Callable[..., HttpResponseBase] | Callable[..., Coroutine[Any, Any, HttpResponseBase]]:

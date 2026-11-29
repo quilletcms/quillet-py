@@ -1,4 +1,4 @@
-"""The answers the clients return: frozen dataclasses over the wire's envelopes (spec §5.1).
+"""The answers the clients return: frozen dataclasses over the wire's envelopes.
 
 Attributes are the wire's names in snake_case, and `_meta` is `meta`. The JSON inside
 `content` and a lake's `fields`, nested by its paths, is left exactly as the CMS sent it.

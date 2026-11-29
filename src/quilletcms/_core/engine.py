@@ -217,7 +217,7 @@ class Engine:
     #
     # A stored body is never handed to a caller: the store keeps its own copy and every
     # read answers a fresh one, so a caller that edits what it was given cannot corrupt
-    # what the next read is served (spec §5.1).
+    # what the next read is served.
 
     def _store(self, cacheable: bool) -> CacheStore | None:
         return self._cache if cacheable else None

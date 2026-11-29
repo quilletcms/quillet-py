@@ -1,4 +1,4 @@
-"""Template filters, `{% load quillet %}` (spec §6.1).
+"""Template filters, `{% load quillet %}`.
 
 ```django
 {{ doc.content.body|quillet_markdown }}

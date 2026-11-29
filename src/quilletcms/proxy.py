@@ -1,4 +1,4 @@
-"""The private-file proxy's rules, with no I/O and no framework (spec §6.1).
+"""The private-file proxy's rules, with no I/O and no framework.
 
 An adapter asks `plan_request` what to send upstream (or what to answer at once),
 sends it, and asks `plan_response` what to answer the reader with. Every rule lives
@@ -46,7 +46,7 @@ class Answer:
         object.__setattr__(self, "headers", MappingProxyType(dict(self.headers)))
 
 
-# The serving headers a reader is allowed to see (spec §5.3 of the JS SDK).
+# The serving headers a reader is allowed to see.
 _FORWARDED = (
     "content-type",
     "content-length",

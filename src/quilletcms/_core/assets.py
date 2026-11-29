@@ -1,4 +1,4 @@
-"""What a page renders for an inlined asset, and the URLs built from it (spec §6)."""
+"""What a page renders for an inlined asset, and the URLs built from it."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def proxy_path(assets: AssetsConfig, asset_id: str) -> str:
 
 
 def to_asset(inlined: Mapping[str, Any], assets: AssetsConfig) -> dict[str, Any]:
-    """The asset with `originUrl` added and `url` rewritten by the configured mode (spec §5.1).
+    """The asset with `originUrl` added and `url` rewritten by the configured mode.
 
     `originUrl` is what the API answered: plain for a public file, signed for a private
     one the key may read, `None` for one it may not. In `proxy` mode a private file, and

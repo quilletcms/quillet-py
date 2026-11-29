@@ -1,4 +1,4 @@
-"""`AsyncQuillet`, the async delivery client over `httpx.AsyncClient` (spec §5).
+"""`AsyncQuillet`, the async delivery client over `httpx.AsyncClient`.
 
 Every rule lives in `Engine` and `_core.tree`; this module only sends requests and sleeps.
 """

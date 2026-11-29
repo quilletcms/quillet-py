@@ -1,4 +1,4 @@
-"""Markdown to HTML, with the CMS's heading anchors (spec §7).
+"""Markdown to HTML, with the CMS's heading anchors.
 
 `render_markdown` follows quillet-js's `renderMarkdown`: CommonMark with tables,
 strikethrough, task lists, autolinked URLs and footnotes; raw HTML removed and the result
@@ -51,7 +51,7 @@ _JS_SPACE_RUN = re.compile(f"[{_JS_SPACE}]+")
 
 
 def heading_slug(text: str) -> str:
-    """The anchor a heading gets, shared with the CMS (delivery search spec §4.2).
+    """The anchor a heading gets, shared with the CMS.
 
     Lower-cased and trimmed; every character but a letter or number of any script,
     whitespace and `-` dropped; each whitespace character turned into `-`. A heading

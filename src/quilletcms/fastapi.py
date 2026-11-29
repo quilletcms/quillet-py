@@ -1,4 +1,4 @@
-"""The private-file proxy as a FastAPI or Starlette route (spec §6.1).
+"""The private-file proxy as a FastAPI or Starlette route.
 
 ```python
 from quilletcms.fastapi import asset_route

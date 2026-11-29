@@ -90,3 +90,17 @@ def test_holds_up_under_concurrent_writers() -> None:
     for thread in threads:
         thread.join()
     assert len(cache) == 50
+
+
+def test_delete_where_lets_the_predicate_use_the_store() -> None:
+    cache = ResponseCache()
+    cache.set("a", 1, None)
+    cache.set("b", 2, None)
+
+    def stale(url: str) -> bool:
+        entry = cache.get(url)
+        return entry is not None and entry.body == 1
+
+    cache.delete_where(stale)
+    assert cache.get("a") is None
+    assert cache.get("b") is not None

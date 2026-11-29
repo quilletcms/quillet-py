@@ -68,3 +68,7 @@ def test_retry_delay(header, attempt, seconds):
 @pytest.mark.parametrize("header", ["", "-1", "inf", "nan", "1_0"])
 def test_retry_delay_ignores_headers_that_are_not_a_positive_number(header: str) -> None:
     assert retry_delay(header, 1) == 0.5
+
+
+def test_retry_delay_does_not_overflow_for_a_huge_attempt() -> None:
+    assert retry_delay(None, 5000) == 5.0

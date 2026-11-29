@@ -62,9 +62,13 @@ class ResponseCache:
             return ttl > 0 and self._now() - entry.stored_at < ttl
 
     def delete_where(self, predicate: Callable[[str], bool]) -> None:
+        """The predicate runs outside the lock, so it may itself use the store."""
         with self._lock:
-            for url in [url for url in self._entries if predicate(url)]:
-                del self._entries[url]
+            urls = list(self._entries)
+        doomed = [url for url in urls if predicate(url)]
+        with self._lock:
+            for url in doomed:
+                self._entries.pop(url, None)
 
     def clear(self) -> None:
         with self._lock:

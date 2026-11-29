@@ -1,7 +1,16 @@
+import re
+
 import pytest
 
 from quilletcms._core.errors import QuilletError
-from quilletcms._core.keys import assert_key, assert_lake_name, assert_prefix
+from quilletcms._core.keys import (
+    KEY_PATTERN,
+    LAKE_NAME_PATTERN,
+    PREFIX_PATTERN,
+    assert_key,
+    assert_lake_name,
+    assert_prefix,
+)
 
 
 @pytest.mark.parametrize(
@@ -82,3 +91,16 @@ def test_a_trailing_newline_is_not_part_of_a_key() -> None:
             check("intro\n")
     with pytest.raises(QuilletError):
         assert_prefix("docs/\n")
+
+
+@pytest.mark.parametrize(
+    "pattern,valid_head",
+    [(KEY_PATTERN, "docs"), (PREFIX_PATTERN, "docs/"), (LAKE_NAME_PATTERN, "checkout")],
+)
+@pytest.mark.parametrize("tail", ["/../x", " x", "!", "\n"])
+def test_the_exported_patterns_check_the_whole_string(
+    pattern: re.Pattern[str], valid_head: str, tail: str
+) -> None:
+    assert pattern.fullmatch(valid_head)
+    assert pattern.match(valid_head + tail) is None
+    assert pattern.search(valid_head + tail) is None

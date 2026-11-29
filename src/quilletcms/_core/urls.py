@@ -11,6 +11,8 @@ Query = Mapping[str, str | int | bool | None]
 
 _MAX_DELAY = 5.0
 _BASE_DELAY = 0.25
+# 0.25 * 2**5 already passes the cap; a larger exponent could only overflow.
+_MAX_EXPONENT = 5
 
 
 def _form_encode(text: str) -> str:
@@ -27,7 +29,10 @@ def _query_value(value: str | int | bool) -> str:
 def delivery_url(
     api_url: str, project: str, env: str, path: str, query: Query | None = None
 ) -> str:
-    """The delivery route for `path`, with every `None` or empty query value left out."""
+    """The delivery route for `path`, with every `None` or empty query value left out.
+
+    `path` is inserted as written, so it must already be validated.
+    """
     url = f"{api_url.rstrip('/')}/d/v1/{project}/{env}{path}"
     pairs = [
         f"{_form_encode(name)}={_form_encode(_query_value(value))}"
@@ -58,4 +63,4 @@ def retry_delay(retry_after: str | None, attempt: int) -> float:
     seconds = _header_seconds(retry_after)
     if seconds > 0:
         return min(seconds, _MAX_DELAY)
-    return min(_BASE_DELAY * 2**attempt, _MAX_DELAY)
+    return min(_BASE_DELAY * 2 ** min(attempt, _MAX_EXPONENT), _MAX_DELAY)

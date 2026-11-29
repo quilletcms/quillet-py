@@ -12,13 +12,13 @@ _SEGMENT = r"[a-z0-9][a-z0-9._-]*"
 # `_schemas/` parses as a prefix there but lists as empty, so it is refused outright.
 _SINGLETON = "_singletons/" + _SEGMENT
 
-KEY_PATTERN: re.Pattern[str] = re.compile(rf"(?:{_SINGLETON}|{_SEGMENT}(?:/{_SEGMENT})*)")
-"""A document key: one or more segments joined by `/`. Use with `fullmatch`."""
+KEY_PATTERN: re.Pattern[str] = re.compile(rf"\A(?:{_SINGLETON}|{_SEGMENT}(?:/{_SEGMENT})*)\Z")
+"""A document key: one or more segments joined by `/`. Anchored to the whole string."""
 
-PREFIX_PATTERN: re.Pattern[str] = re.compile(rf"(?:_singletons/|(?:{_SEGMENT}/)*)")
+PREFIX_PATTERN: re.Pattern[str] = re.compile(rf"\A(?:_singletons/|(?:{_SEGMENT}/)*)\Z")
 """A folder prefix: empty, segments each ending in `/`, or `_singletons/` alone."""
 
-LAKE_NAME_PATTERN: re.Pattern[str] = re.compile(_SEGMENT)
+LAKE_NAME_PATTERN: re.Pattern[str] = re.compile(rf"\A(?:{_SEGMENT})\Z")
 """A data lake's name: one key segment, so `checkout.v2` is a name and `_lakes/x` is not."""
 
 

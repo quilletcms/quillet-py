@@ -80,7 +80,12 @@ SEARCH = {
 
 @pytest.mark.parametrize(
     "model,name",
-    [(Document, "document.json"), (Listing, "listing.json"), (Lake, "lake.json")],
+    [
+        (Document, "document.json"),
+        (Listing, "listing.json"),
+        (Lake, "lake.json"),
+        (Lake, "lake-nested.json"),
+    ],
 )
 def test_from_wire_round_trips_every_fixture_value(model: Any, name: str):
     raw = fixture(name)
@@ -132,6 +137,30 @@ def test_lake_attributes():
     assert lake.meta.fields["expired"] == LakeFieldMeta(key="errors/expired", missing=True)
     assert lake.fields["expired"] is None
     assert lake.meta.assets_truncated is False
+
+
+def test_a_nested_lake_keeps_its_tree_and_keys_its_meta_by_full_path():
+    lake = Lake.from_wire(fixture("lake-nested.json"))
+    assert list(lake.fields) == ["errors", "page", "constructor", "done"]
+    assert lake.fields["errors"]["card-declined"] == "Картку відхилено, {{ user.name }}"
+    assert lake.fields["errors"]["expired"] is None
+    assert lake.fields["constructor"] == {"toString": "Готово"}
+    assert list(lake.meta.fields) == [
+        "errors.card-declined",
+        "errors.expired",
+        "page.home.hero",
+        "constructor.toString",
+        "done",
+    ]
+    assert lake.meta.fields["errors.card-declined"] == LakeFieldMeta(
+        key="errors/card-declined", locale="uk-UA", version=3, fallbacks=[]
+    )
+    assert lake.meta.fields["errors.expired"] == LakeFieldMeta(key="errors/expired", missing=True)
+    assert "page.home.hero" in lake.meta.fields
+    assert "page.home" not in lake.meta.fields and "page" not in lake.meta.fields
+    assert lake.meta.assets == [
+        {"path": "page.home.hero.image", "id": "pub7aaaaaaaaaaaaaaaaaaaaaa"}
+    ]
 
 
 def test_search_attributes():

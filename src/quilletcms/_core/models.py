@@ -1,8 +1,8 @@
 """The answers the clients return: frozen dataclasses over the wire's envelopes (spec §5.1).
 
 Attributes are the wire's names in snake_case, and `_meta` is `meta`. The JSON inside
-`content` and a lake's `fields` is left exactly as the CMS sent it. `from_wire` ignores
-keys it does not know, so a newer CMS does not break an older SDK.
+`content` and a lake's `fields`, nested by its paths, is left exactly as the CMS sent it.
+`from_wire` ignores keys it does not know, so a newer CMS does not break an older SDK.
 """
 
 from __future__ import annotations
@@ -271,7 +271,12 @@ class LakeFieldMeta:
 
 @dataclass(frozen=True, slots=True)
 class LakeMeta:
-    """A lake's published version and instant, its hash, and per field the copy that answered."""
+    """A lake's published version and instant, its hash, and per field the copy that answered.
+
+    `fields` is flat, keyed by the full dotted path (`errors.card-declined`). A path present
+    there is a copy, which is how a `json` copy is told from a group in `Lake.fields`.
+    `assets[]["path"]` runs through the groups (`page.home.hero.image`).
+    """
 
     fields: dict[str, LakeFieldMeta]
     version: int
@@ -294,7 +299,11 @@ class LakeMeta:
 
 @dataclass(frozen=True, slots=True)
 class Lake:
-    """A published data lake; a field is `None` when its copy has nothing published."""
+    """A published data lake; a field is `None` when its copy has nothing published.
+
+    `fields` is the lake's tree as sent: each path split on `.`, a group a `dict` of its own
+    paths, a leaf the copy's content or `None`. A lake of one-segment paths is flat.
+    """
 
     name: str
     locale: str

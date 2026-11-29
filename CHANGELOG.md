@@ -8,6 +8,8 @@ The first release.
   read the delivery API with the same methods: `get`, `list`, `walk`, `tree`, `search`, `lake`
   and `invalidate`. `walk` and `tree` cover a prefix's whole subtree unless given a `depth`;
   `get`, `list`, `walk` and `tree` take a `preview` token to read drafts, never cached.
+  `lake` returns a lake's `fields` as the nested dictionary of its dotted paths, with
+  `meta.fields` keyed by full path; `vars` and asset URLs apply at every depth.
 - Configuration from keyword arguments, the `QUILLET_*` environment variables and the
   `.quilletrc` file the JavaScript SDK and the CLI share, validated together into one
   `ConfigError`. Keys never come from the file, and the secret stays out of `repr`,

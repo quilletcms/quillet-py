@@ -186,18 +186,29 @@ project with search turned off answers **404**, which arrives as a `NotFoundErro
 ## Data lakes
 
 ```python
-errors = q.lake("checkout-errors", locale="uk-UA", vars={"name": "Ada"})
-errors.fields["done"]  # "Готово"
-errors.fields["greeting"]  # "Дякуємо, Ada!"
-errors.meta.fields["done"]  # LakeFieldMeta(key='common/done', locale='uk-UA', version=3, ...)
+copy = q.lake("site", locale="uk-UA", vars={"name": "Ada"})
+copy.fields["done"]  # "Готово"
+copy.fields["errors"]["card-declined"]  # "Картку відхилено"
+copy.meta.fields["errors.card-declined"]  # LakeFieldMeta(key='errors/card-declined', ...)
+
+errors = copy.fields["errors"]  # a branch is a plain dict: hand it to the template that shows it
 ```
 
-A data lake is a named set of copies the CMS serves as one file: `fields` is keyed by the lake's
-field names, each value what `get` would answer as `content` for that copy with `refs=0` — a
-string for `text` and `md`, the merged object for `json` — in the locale asked for, falling back
-field by field to the default. A field is `None` when its copy has nothing published there or in
-the default locale, or does not exist; `meta.fields[name].missing` is then `True`. The order of
-the fields carries no meaning.
+A data lake is a named set of copies the CMS serves as one file, in the locale asked for, falling
+back field by field to the default. A lake's field is a path — dotted segments, prefilled from
+the copy's key (`errors/card-declined` → `errors.card-declined`). `fields` is the nested
+dictionary those paths make: a group is a dict holding its own paths, a leaf what `get` would
+answer as `content` with `refs=0` (a string for `text` and `md`, the merged object for `json`),
+or `None` when its copy has nothing published there or in the default locale, or does not exist.
+Segments keep the key's spelling (`card-declined`). A lake whose paths are all one segment is the
+flat dict it always was. The order of the fields carries no meaning.
+
+`meta.fields` stays flat, keyed by the full path. A path present there is a copy, which is how a
+site tells a `json` copy from a group; `missing` is `True` for a `None` leaf.
+`meta.assets[]["path"]` runs through the groups (`page.home.hero.image`).
+
+`vars` and asset URLs apply at every depth; a missing variable is reported against
+`_lakes/<name>` at its full path (`errors.card-declined`).
 
 Options are `locale` (the configured one by default), `vars` and `missing`, which apply to every
 string of every field as they do in `get`. There is no `at`, `preview` or `refs`. The name is one

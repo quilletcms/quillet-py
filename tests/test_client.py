@@ -30,6 +30,7 @@ pytestmark = pytest.mark.anyio
 DOCUMENT = fixture("document.json")
 LISTING = fixture("listing.json")
 LAKE = fixture("lake.json")
+LAKE_NESTED = fixture("lake-nested.json")
 RESULTS = {
     "hits": [
         {
@@ -64,6 +65,10 @@ def answer(request: httpx.Request) -> httpx.Response:
     if path.endswith("/search"):
         return json_response(RESULTS, headers=ETAG)
     return json_response(doc_for(unquote(path.split("/content/")[1])), headers=ETAG)
+
+
+def nested(request: httpx.Request) -> httpx.Response:
+    return json_response(LAKE_NESTED, headers=ETAG)
 
 
 def revalidating(request: httpx.Request) -> httpx.Response:
@@ -643,6 +648,16 @@ async def test_assets_in_lake_fields_are_converted_and_meta_kept(make_client: Ma
     assert lake.meta.fields["expired"].missing is True
 
 
+async def test_a_nested_lake_converts_an_asset_under_groups(make_client: MakeClient):
+    h = make_client(nested, assets={"proxy_public": True})
+    lake = await run(h.client.lake, "site")
+    image = lake.fields["page"]["home"]["hero"]["image"]
+    assert image["url"] == f"/media/{PUBLIC_ID}"
+    assert image["originUrl"] == LAKE_NESTED["fields"]["page"]["home"]["hero"]["image"]["url"]
+    assert lake.fields["errors"]["expired"] is None
+    assert lake.meta.fields["errors.expired"].missing is True
+
+
 async def test_vars_are_applied_after_the_store(make_client: MakeClient):
     h = make_client(answer, cache_ttl=60)
     a = await run(h.client.get, "landing/hero", vars={"user": {"name": "Iegor"}})
@@ -689,6 +704,47 @@ async def test_a_missing_lake_variable_names_the_lake_and_the_path(make_client: 
     )
     emptied = await run(h.client.lake, "checkout-errors", vars={}, missing="empty")
     assert emptied.fields["done"] == "Готово, "
+
+
+async def test_nested_lake_vars_reach_every_depth_after_the_store(make_client: MakeClient):
+    h = make_client(nested, cache_ttl=60, assets={"proxy_public": True})
+    a = await run(h.client.lake, "site", vars={"user": {"name": "Iegor"}})
+    b = await run(h.client.lake, "site")
+    assert len(h.calls) == 1
+    assert a.fields["errors"]["card-declined"] == "Картку відхилено, Iegor"
+    assert a.fields["page"]["home"]["hero"]["title"] == "Hi Iegor"
+    assert a.fields["errors"]["expired"] is None
+    assert a.fields["constructor"]["toString"] == "Готово"
+    assert a.fields["page"]["home"]["hero"]["image"]["url"] == f"/media/{PUBLIC_ID}"
+    assert b.fields["errors"]["card-declined"] == "Картку відхилено, {{ user.name }}"
+
+
+async def test_a_missing_variable_in_a_nested_lake_names_its_full_path(make_client: MakeClient):
+    h = make_client(nested)
+    with pytest.raises(MissingVariableError) as err:
+        await run(h.client.lake, "site", vars={}, missing="throw")
+    assert (err.value.variable, err.value.key, err.value.path) == (
+        "user.name",
+        "_lakes/site",
+        "errors.card-declined",
+    )
+    emptied = await run(h.client.lake, "site", vars={}, missing="empty")
+    assert emptied.fields["page"]["home"]["hero"]["title"] == "Hi "
+
+
+async def test_a_nested_branch_mutated_does_not_change_the_next_read(make_client: MakeClient):
+    h = make_client(nested, cache_ttl=600)
+    first = await run(h.client.lake, "site")
+    first.fields["errors"]["card-declined"] = "mutated"
+    first.fields["page"]["home"]["hero"]["title"] = "mutated"
+    del first.meta.fields["errors.card-declined"]
+    again = await run(h.client.lake, "site")
+    assert len(h.calls) == 1
+    assert (
+        again.fields["errors"]["card-declined"] == LAKE_NESTED["fields"]["errors"]["card-declined"]
+    )
+    assert again.fields["page"]["home"]["hero"]["title"] == "Hi {{ user.name }}"
+    assert again.meta.fields["errors.card-declined"].key == "errors/card-declined"
 
 
 # --- tree -----------------------------------------------------------------------------

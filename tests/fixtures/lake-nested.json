@@ -1,0 +1,79 @@
+{
+  "name": "site",
+  "locale": "uk-UA",
+  "fields": {
+    "errors": {
+      "card-declined": "Картку відхилено, {{ user.name }}",
+      "expired": null
+    },
+    "page": {
+      "home": {
+        "hero": {
+          "title": "Hi {{ user.name }}",
+          "image": {
+            "id": "pub7aaaaaaaaaaaaaaaaaaaaaa",
+            "url": "https://cms.test/d/v1/acme/assets/pub7aaaaaaaaaaaaaaaaaaaaaa",
+            "name": "hero.png",
+            "mime": "image/png",
+            "size": 1234,
+            "width": 1200,
+            "height": 800,
+            "alt": "A hero",
+            "caption": null,
+            "decorative": false,
+            "visibility": "public",
+            "variants": {
+              "widths": [320, 640, 1200],
+              "formats": ["webp", "avif", "jpeg", "png"]
+            }
+          }
+        }
+      }
+    },
+    "constructor": {
+      "toString": "Готово"
+    },
+    "done": "Готово"
+  },
+  "_meta": {
+    "version": 8,
+    "publishedAt": "2026-11-29T10:00:00.000Z",
+    "contentHash": "h-lake-8",
+    "fields": {
+      "errors.card-declined": {
+        "key": "errors/card-declined",
+        "locale": "uk-UA",
+        "version": 3,
+        "fallbacks": []
+      },
+      "errors.expired": {
+        "key": "errors/expired",
+        "missing": true
+      },
+      "page.home.hero": {
+        "key": "landing/hero",
+        "locale": "uk-UA",
+        "version": 2,
+        "fallbacks": []
+      },
+      "constructor.toString": {
+        "key": "misc/to-string",
+        "locale": "uk-UA",
+        "version": 1,
+        "fallbacks": []
+      },
+      "done": {
+        "key": "common/done",
+        "locale": "uk-UA",
+        "version": 2,
+        "fallbacks": []
+      }
+    },
+    "assets": [
+      {
+        "path": "page.home.hero.image",
+        "id": "pub7aaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  }
+}

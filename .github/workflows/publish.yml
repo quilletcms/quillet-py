@@ -5,6 +5,8 @@ name: publish
 # does not exist yet. Publishing uses GitHub's OIDC identity: there is no token to store.
 #
 # Publishes the tag it is given, and only when asked; pushing a tag publishes nothing.
+# The build runs the checks without publishing rights; only the publish job, which runs
+# nothing but the upload, can mint the identity token.
 on:
   workflow_dispatch:
     inputs:
@@ -12,15 +14,12 @@ on:
         description: the tag to publish, such as v0.1.0
         type: string
         required: true
-permissions:
-  contents: read
+permissions: {}
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
       contents: read
-      id-token: write
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -43,4 +42,20 @@ jobs:
       - run: uv run pyright
       - run: uv run pytest
       - run: uv build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1

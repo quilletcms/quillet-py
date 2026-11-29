@@ -18,6 +18,11 @@ dependencies = [
     "nh3>=0.3.8",
 ]
 
+[project.optional-dependencies]
+# What `quilletcms.django` and `quilletcms.fastapi` import; the core needs neither.
+django = ["django>=5.2"]
+fastapi = ["starlette>=1.10.0"]
+
 [dependency-groups]
 dev = [
     "ruff",

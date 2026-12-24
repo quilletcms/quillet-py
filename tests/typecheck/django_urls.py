@@ -1,4 +1,4 @@
-"""The README's Django URL patterns, checked with `django-stubs` by pyright and mypy.
+"""The Django guide's URL patterns, checked with `django-stubs` by pyright and mypy.
 
 Never run: only type-checked. Each `asset_view(...)` form must be accepted by `path()`,
 bare and wrapped in `login_required`, and `assert_type` pins which view each one is.

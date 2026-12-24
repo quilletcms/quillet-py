@@ -1,4 +1,4 @@
-"""The README's FastAPI and Starlette routes, checked by pyright and mypy.
+"""The FastAPI and Starlette guide's routes, checked by pyright and mypy.
 
 Never run: only type-checked.
 """

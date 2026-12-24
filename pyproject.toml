@@ -36,8 +36,9 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://quillet.kozakov.dev"
+Documentation = "https://quillet.kozakov.dev/docs/python/"
 Repository = "https://github.com/quilletcms/quillet-py"
-Documentation = "https://github.com/quilletcms/quillet-py#readme"
 Changelog = "https://github.com/quilletcms/quillet-py/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
@@ -73,7 +74,7 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pyright]
-# `tests/typecheck` holds the README's route examples, checked against `django-stubs`.
+# `tests/typecheck` holds the guides' route examples, checked against `django-stubs`.
 include = ["src", "tests/typecheck"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

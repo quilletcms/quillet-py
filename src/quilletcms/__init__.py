@@ -10,9 +10,11 @@ from quilletcms._core.errors import (
     NetworkError,
     NotFoundError,
     QuilletError,
+    QuilletTimeoutError,
     RateLimitedError,
     UnauthorizedError,
 )
+from quilletcms._core.fallback import FallbackEvent, Status, snapshot_key
 from quilletcms._core.interpolate import apply_vars, interpolate
 from quilletcms._core.keys import KEY_PATTERN, LAKE_NAME_PATTERN, PREFIX_PATTERN
 from quilletcms._core.models import (
@@ -47,6 +49,7 @@ __all__ = [
     "Config",
     "ConfigError",
     "Document",
+    "FallbackEvent",
     "Folder",
     "FolderMeta",
     "FolderNode",
@@ -64,12 +67,14 @@ __all__ = [
     "PREFIX_PATTERN",
     "Quillet",
     "QuilletError",
+    "QuilletTimeoutError",
     "RateLimitedError",
     "ResolveAssetUrl",
     "ResponseCache",
     "SearchHit",
     "SearchMeta",
     "SearchResult",
+    "Status",
     "UnauthorizedError",
     "WALK_DEPTH",
     "WalkEntry",
@@ -84,6 +89,7 @@ __all__ = [
     "load_config",
     "render_markdown",
     "signed_url",
+    "snapshot_key",
     "srcset",
     "walk_body",
 ]

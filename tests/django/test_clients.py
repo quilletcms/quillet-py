@@ -80,3 +80,23 @@ def test_get_async_client_is_one_per_running_loop() -> None:
 def test_get_async_client_needs_a_running_loop() -> None:
     with pytest.raises(RuntimeError):
         get_async_client()
+
+
+def test_the_quillet_setting_takes_the_timeout_and_fallback_settings_by_name() -> None:
+    seen: list[object] = []
+    named = {
+        **settings.QUILLET,
+        "timeout": 2,
+        "fallback_stale": True,
+        "fallback_backoff": 5,
+        "on_fallback": seen.append,
+    }
+    with override_settings(QUILLET=named):
+        client = get_client()
+    try:
+        assert client.config.timeout == 2.0
+        assert client.config.fallback_stale is True
+        assert client.config.fallback_backoff == 5.0
+        assert client.config.on_fallback == seen.append
+    finally:
+        client.close()

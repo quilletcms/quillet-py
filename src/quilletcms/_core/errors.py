@@ -69,10 +69,20 @@ class RateLimitedError(QuilletError):
 
 
 class NetworkError(QuilletError):
-    """The request never got an answer."""
+    """The request never got an answer. An outage, for the fallback."""
+
+    def __init__(self, message: str, *, code: str = "network") -> None:
+        super().__init__(message, status=0, code=code)
+
+
+class QuilletTimeoutError(NetworkError):
+    """A request took longer than the `timeout` setting allows: httpx's timeout on one phase
+    of the request (connecting, sending, waiting for the answer or the next piece of its body,
+    or waiting for a free connection). Code `timeout`. A `NetworkError`, so it counts as an
+    outage, and it is not retried."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message, status=0, code="network")
+        super().__init__(message, code="timeout")
 
 
 class ConfigError(QuilletError):

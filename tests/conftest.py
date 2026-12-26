@@ -57,9 +57,10 @@ def flavour(request: pytest.FixtureRequest) -> str:
 
 @pytest.fixture
 async def make_client(flavour: str, tmp_path: Path) -> AsyncIterator[MakeClient]:
-    """`make_client(handler, cache=..., latency=..., **settings)`: settings are
-    `load_config`'s keywords. `latency(request)` is how long the transport takes to
-    answer, slept with `time.sleep` for the sync client and `asyncio.sleep` for the async."""
+    """`make_client(handler, cache=..., latency=..., now=..., **settings)`: settings are
+    `load_config`'s keywords, over the harness's own (`api_url` and the rest). `latency(request)`
+    is how long the transport takes to answer, slept with `time.sleep` for the sync client and
+    `asyncio.sleep` for the async. `now` is the client's clock, in seconds."""
     made: list[Harness] = []
     opened: list[httpx.Client | httpx.AsyncClient] = []
 
@@ -68,17 +69,20 @@ async def make_client(flavour: str, tmp_path: Path) -> AsyncIterator[MakeClient]
         *,
         cache: Any = DEFAULT,
         latency: Callable[[httpx.Request], float] | None = None,
+        now: Callable[[], float] = time.time,
         **settings: Any,
     ) -> Harness:
         config = load_config(
-            api_url=API,
-            project="site",
-            env="prod",
-            key_id="app_1",
-            key_secret=SECRET,
-            cwd=tmp_path,
-            environ={},
-            **settings,
+            **{
+                "api_url": API,
+                "project": "site",
+                "env": "prod",
+                "key_id": "app_1",
+                "key_secret": SECRET,
+                "cwd": tmp_path,
+                "environ": {},
+                **settings,
+            }
         )
         recorder = Recorder(handler)
         sleeps: list[float] = []
@@ -119,11 +123,13 @@ async def make_client(flavour: str, tmp_path: Path) -> AsyncIterator[MakeClient]
         if flavour == "sync":
             http = httpx.Client(transport=httpx.MockTransport(answer))
             client = Quillet.from_config(
-                config, http_client=http, cache=cache, _sleep=sleeps.append
+                config, http_client=http, cache=cache, _sleep=sleeps.append, _now=now
             )
         else:
             http = httpx.AsyncClient(transport=httpx.MockTransport(answer_async))
-            client = AsyncQuillet.from_config(config, http_client=http, cache=cache, _sleep=record)
+            client = AsyncQuillet.from_config(
+                config, http_client=http, cache=cache, _sleep=record, _now=now
+            )
         opened.append(http)
         harness = Harness(client, recorder, sleeps)
         made.append(harness)

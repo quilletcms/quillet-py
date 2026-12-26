@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from quilletcms._core.errors import ConfigError
+
+if TYPE_CHECKING:
+    from quilletcms._core.fallback import FallbackEvent
 
 
 @dataclass(frozen=True)
@@ -25,7 +29,39 @@ class AssetsConfig:
 
 @dataclass(frozen=True)
 class Config:
-    """Everything a client is built from. The key secret is left out of `repr` and `public_dict`."""
+    """Everything a client is built from. The key secret is left out of `repr` and `public_dict`.
+
+    `timeout` is httpx's timeout, in seconds, for each phase of a request: connecting,
+    sending, waiting for the answer or for the next piece of its body, and waiting for a free
+    connection. Default 10; 0 is none. It is set on the `httpx` client the SDK builds, and
+    passed with each read on one handed in. A request that runs out of it fails with
+    `QuilletTimeoutError`, which is not retried and counts as an outage.
+
+    What a read answers while Quillet is down: an outage is a `NetworkError` (a timeout
+    included) or an answer of 500 or above once the retries are spent. A 4xx is an answer,
+    raised as ever, and any answer below 500 ends an outage.
+
+    - `fallback_stale`: keep the last good answer of each read in memory, at most 1000, the
+      least recently used dropped first, and answer it during an outage. Off by default, and
+      then nothing is kept. `invalidate()` leaves these answers alone: a fallback a webhook
+      could empty would be gone exactly when it is needed.
+    - `fallback_backoff`: seconds after an outage during which a read that has a fallback is
+      answered from it without trying the network; a read with none still tries. Default 30;
+      0 tries the network every time.
+    - `snapshot`: the path of a snapshot file, read and checked when the client is built,
+      answered from when a read has no last good answer, whether or not `fallback_stale` is
+      on. Its keys carry no origin, so a snapshot taken against one CMS address serves a
+      client configured with another. A file that cannot be read, is not of format 1, has no
+      `entries` object or was taken for another project or environment is a `ConfigError`.
+    - `on_fallback`: called with a `FallbackEvent` each time a read is answered from a
+      fallback. What it raises is ignored, so a broken listener cannot fail a page.
+
+    A read is answered, in order: from a fresh cache entry; inside the back-off window, from
+    its fallback; from the network; on an outage, from the last good answer, then from the
+    snapshot, else the outage's error is raised. A read with `at` or `preview` never falls
+    back and is never kept. A read answered 401, 403, 404 or 410 is withdrawn: its last good
+    answer is dropped and its snapshot entry is not used until it next answers well.
+    """
 
     api_url: str
     project: str
@@ -37,17 +73,37 @@ class Config:
     cache_ttl: float = 0
     assets: AssetsConfig = field(default_factory=AssetsConfig)
     retry_attempts: int = 2
+    timeout: float = 10.0
+    fallback_stale: bool = False
+    fallback_backoff: float = 30.0
+    snapshot: Path | None = None
+    on_fallback: Callable[[FallbackEvent], None] | None = None
 
     def public_dict(self) -> dict[str, Any]:
-        """Every setting but `key_secret`, as plain values."""
+        """Every setting but `key_secret` and `on_fallback`, as plain values."""
         out = asdict(self)
         del out["key_secret"]
+        del out["on_fallback"]
+        out["snapshot"] = None if self.snapshot is None else str(self.snapshot)
         return out
 
 
 CONFIG_FILES = (".quilletrc", ".quilletrc.json")
 
-_FILE_KEYS = frozenset({"apiUrl", "project", "env", "locale", "refs", "cache", "assets", "retry"})
+_FILE_KEYS = frozenset(
+    {
+        "apiUrl",
+        "project",
+        "env",
+        "locale",
+        "refs",
+        "cache",
+        "assets",
+        "retry",
+        "timeout",
+        "fallback",
+    }
+)
 # The Quillet CLI keeps its own settings under these keys in the same file.
 # They are accepted and ignored: their contents are the CLI's business.
 _CLI_KEYS = frozenset({"sync"})
@@ -59,6 +115,13 @@ _FILE_ASSET_KEYS = {
     "maxAge": "max_age",
 }
 _CODE_ASSET_KEYS = frozenset(_FILE_ASSET_KEYS.values())
+_NO_SNAPSHOT = "fallback.snapshot must be the path of a snapshot file"
+# The file's `fallback` keys, and the keywords they set.
+_FILE_FALLBACK_KEYS = {
+    "stale": "fallback_stale",
+    "backoff": "fallback_backoff",
+    "snapshot": "snapshot",
+}
 # The API's own slug shape, for `project` and `env`.
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 _ORIGIN = re.compile(r"https?://[^/?#]+")
@@ -167,6 +230,11 @@ def _is_number(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
+def _is_seconds(value: object) -> bool:
+    """A finite number of zero or more."""
+    return _is_number(value) and math.isfinite(cast(float, value)) and cast(float, value) >= 0
+
+
 def load_config(
     *,
     api_url: str | None = None,
@@ -179,13 +247,22 @@ def load_config(
     cache_ttl: float | None = None,
     assets: Mapping[str, Any] | AssetsConfig | None = None,
     retry_attempts: int | None = None,
+    timeout: float | None = None,
+    fallback_stale: bool | None = None,
+    fallback_backoff: float | None = None,
+    snapshot: str | os.PathLike[str] | None = None,
+    on_fallback: Callable[[FallbackEvent], None] | None = None,
     cwd: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> Config:
     """Code over environment over file over defaults, validated, every problem reported at once.
 
     `assets` as an `AssetsConfig` replaces every asset setting; as a mapping it is merged
-    over the file's and the defaults field by field.
+    over the file's and the defaults field by field. The file's `timeout` and
+    `fallback: {stale, backoff, snapshot}` are `timeout`, `fallback_stale`,
+    `fallback_backoff` and `snapshot` here, each set on its own; `on_fallback` is code only.
+    `timeout` and `fallback_backoff` are seconds, and a relative `snapshot` path is taken
+    from `cwd`. `Config` says what each one does.
     """
     environ = os.environ if environ is None else environ
     cwd = Path.cwd() if cwd is None else cwd
@@ -195,7 +272,11 @@ def load_config(
         "refs": 3,
         "cache_ttl": 0,
         "retry_attempts": 2,
+        "timeout": 10.0,
+        "fallback_stale": False,
+        "fallback_backoff": 30.0,
     }
+    unknown_fallback: list[str] = []
     merged_assets: dict[str, object] = asdict(AssetsConfig())
     unknown_assets: list[str] = []
     problems: list[str] = []
@@ -205,10 +286,10 @@ def load_config(
         for name, key in (("apiUrl", "api_url"), ("project", "project"), ("env", "env")):
             if name in data:
                 values[key] = data[name]
-        for key in ("locale", "refs"):
+        for key in ("locale", "refs", "timeout"):
             if key in data:
                 values[key] = data[key]
-        for section in ("cache", "retry", "assets"):
+        for section in ("cache", "retry", "assets", "fallback"):
             if section in data and not isinstance(data[section], dict):
                 problems.append(f"{section} must be an object, got {_show(data[section])}")
         for section, name, key in (
@@ -225,6 +306,16 @@ def load_config(
                     merged_assets[_FILE_ASSET_KEYS[name]] = value
                 else:
                     unknown_assets.append(name)
+        file_fallback = data.get("fallback")
+        if isinstance(file_fallback, dict):
+            for name, value in cast(dict[str, object], file_fallback).items():
+                if name == "snapshot" and value is None:
+                    # Said here: in code, `None` is "no snapshot", but the file named one.
+                    problems.append(_NO_SNAPSHOT)
+                elif name in _FILE_FALLBACK_KEYS:
+                    values[_FILE_FALLBACK_KEYS[name]] = value
+                else:
+                    unknown_fallback.append(name)
 
     for variable, key in (
         ("QUILLET_API_URL", "api_url"),
@@ -247,6 +338,11 @@ def load_config(
         "key_secret": key_secret,
         "cache_ttl": cache_ttl,
         "retry_attempts": retry_attempts,
+        "timeout": timeout,
+        "fallback_stale": fallback_stale,
+        "fallback_backoff": fallback_backoff,
+        "snapshot": snapshot,
+        "on_fallback": on_fallback,
     }
     values.update({k: v for k, v in code.items() if v is not None})
     if isinstance(assets, AssetsConfig):
@@ -313,6 +409,31 @@ def load_config(
     attempts = values["retry_attempts"]
     if not (_is_int(attempts) and cast(int, attempts) >= 0):
         problems.append(f"retry.attempts must be zero or more, got {_show(attempts)}")
+    final_timeout = values["timeout"]
+    if not _is_seconds(final_timeout):
+        problems.append(f"timeout must be zero or more seconds, got {_show(final_timeout)}")
+    stale = values["fallback_stale"]
+    if not isinstance(stale, bool):
+        problems.append(f"fallback.stale must be true or false, got {_show(stale)}")
+    backoff = values["fallback_backoff"]
+    if not _is_seconds(backoff):
+        problems.append(f"fallback.backoff must be zero or more seconds, got {_show(backoff)}")
+    snapshot_path: Path | None = None
+    final_snapshot = values.get("snapshot")
+    if final_snapshot is not None:
+        named: object = (
+            os.fspath(cast("str | os.PathLike[str]", final_snapshot))
+            if isinstance(final_snapshot, str | os.PathLike)
+            else None
+        )
+        if isinstance(named, str) and named:
+            snapshot_path = _absolute(cwd / named)
+        else:
+            problems.append(_NO_SNAPSHOT)
+    problems.extend(f"fallback.{name} is not an option" for name in unknown_fallback)
+    listener = values.get("on_fallback")
+    if listener is not None and not callable(listener):
+        problems.append(f"on_fallback must be callable, got {_show(listener)}")
 
     if problems:
         raise ConfigError(
@@ -336,4 +457,9 @@ def load_config(
             max_age=cast(int, max_age),
         ),
         retry_attempts=cast(int, attempts),
+        timeout=float(cast(float, final_timeout)),
+        fallback_stale=cast(bool, stale),
+        fallback_backoff=float(cast(float, backoff)),
+        snapshot=snapshot_path,
+        on_fallback=cast("Callable[[FallbackEvent], None] | None", listener),
     )

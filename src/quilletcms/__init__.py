@@ -39,7 +39,7 @@ from quilletcms.client import Quillet
 from quilletcms.markdown import ResolveAssetUrl, heading_slug, heading_slugs, render_markdown
 from quilletcms.snapshot import load_snapshot, write_snapshot
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 __all__ = [
     "ASSET_ID_PATTERN",

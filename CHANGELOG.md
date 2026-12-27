@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-27
 
 - A read times out. `timeout` (seconds, `0` for none) is httpx's timeout for each phase of a
   request. Unset, the `httpx` client the SDK builds gets 10 seconds, and an `http_client`

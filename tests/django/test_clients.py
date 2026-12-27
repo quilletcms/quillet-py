@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from django.conf import settings
 from django.test import override_settings
@@ -80,6 +81,15 @@ def test_get_async_client_is_one_per_running_loop() -> None:
 def test_get_async_client_needs_a_running_loop() -> None:
     with pytest.raises(RuntimeError):
         get_async_client()
+
+
+def test_the_quillet_setting_without_a_timeout_leaves_it_unset() -> None:
+    client = get_client()
+    try:
+        assert client.config.timeout is None
+        assert client._http.timeout == httpx.Timeout(10.0)  # pyright: ignore[reportPrivateUsage]
+    finally:
+        client.close()
 
 
 def test_the_quillet_setting_takes_the_timeout_and_fallback_settings_by_name() -> None:

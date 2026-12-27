@@ -7,14 +7,12 @@ import math
 import os
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import Any, Literal, cast
 
 from quilletcms._core.errors import ConfigError
-
-if TYPE_CHECKING:
-    from quilletcms._core.fallback import FallbackEvent
+from quilletcms._core.fallback import FallbackEvent
 
 
 @dataclass(frozen=True)
@@ -33,9 +31,12 @@ class Config:
 
     `timeout` is httpx's timeout, in seconds, for each phase of a request: connecting,
     sending, waiting for the answer or for the next piece of its body, and waiting for a free
-    connection. Default 10; 0 is none. It is set on the `httpx` client the SDK builds, and
-    passed with each read on one handed in. A request that runs out of it fails with
-    `QuilletTimeoutError`, which is not retried and counts as an outage.
+    connection; 0 is none. Unset (`None`, the default), the `httpx` client the SDK builds
+    gets 10 seconds, and an `http_client` handed in keeps its own timeouts: the SDK passes
+    none of its own on a read. Set (by argument, the Django `QUILLET` setting or the file, 0
+    included), it is the timeout of the client the SDK builds, and is passed with each read
+    on one handed in. A request that runs out of time fails with `QuilletTimeoutError`,
+    which is not retried and counts as an outage.
 
     What a read answers while Quillet is down: an outage is a `NetworkError` (a timeout
     included) or an answer of 500 or above once the retries are spent. A 4xx is an answer,
@@ -48,11 +49,14 @@ class Config:
     - `fallback_backoff`: seconds after an outage during which a read that has a fallback is
       answered from it without trying the network; a read with none still tries. Default 30;
       0 tries the network every time.
-    - `snapshot`: the path of a snapshot file, read and checked when the client is built,
-      answered from when a read has no last good answer, whether or not `fallback_stale` is
-      on. Its keys carry no origin, so a snapshot taken against one CMS address serves a
-      client configured with another. A file that cannot be read, is not of format 1, has no
-      `entries` object or was taken for another project or environment is a `ConfigError`.
+    - `snapshot`: the absolute path of a snapshot file, read and checked when the client is
+      built, answered from when a read has no last good answer, whether or not
+      `fallback_stale` is on. A relative path is resolved by `load_config`: against the
+      directory of the config file when its `fallback.snapshot` names it, against `cwd` when
+      code or the Django `QUILLET` setting gives it. Its keys carry no origin, so a snapshot
+      taken against one CMS address serves a client configured with another. A file that
+      does not exist or cannot be read, is not JSON, is not of format 1, was taken for
+      another project or environment or has no `entries` object is a `ConfigError`.
     - `on_fallback`: called with a `FallbackEvent` each time a read is answered from a
       fallback. What it raises is ignored, so a broken listener cannot fail a page.
 
@@ -73,7 +77,7 @@ class Config:
     cache_ttl: float = 0
     assets: AssetsConfig = field(default_factory=AssetsConfig)
     retry_attempts: int = 2
-    timeout: float = 10.0
+    timeout: float | None = None
     fallback_stale: bool = False
     fallback_backoff: float = 30.0
     snapshot: Path | None = None
@@ -81,7 +85,9 @@ class Config:
 
     def public_dict(self) -> dict[str, Any]:
         """Every setting but `key_secret` and `on_fallback`, as plain values."""
-        out = asdict(self)
+        # The listener is left out before `asdict`, which would deep-copy it, and with a
+        # bound method the object it is bound to.
+        out = asdict(replace(self, on_fallback=None))
         del out["key_secret"]
         del out["on_fallback"]
         out["snapshot"] = None if self.snapshot is None else str(self.snapshot)
@@ -261,8 +267,11 @@ def load_config(
     over the file's and the defaults field by field. The file's `timeout` and
     `fallback: {stale, backoff, snapshot}` are `timeout`, `fallback_stale`,
     `fallback_backoff` and `snapshot` here, each set on its own; `on_fallback` is code only.
-    `timeout` and `fallback_backoff` are seconds, and a relative `snapshot` path is taken
-    from `cwd`. `Config` says what each one does.
+    `timeout` and `fallback_backoff` are seconds; `timeout` left unset stays `None` on the
+    `Config`. A relative `snapshot` path is taken from the directory of the file when the
+    file's `fallback.snapshot` names it, and from `cwd` when it is given here (as the Django
+    `QUILLET` setting gives it); an absolute one is used as it is. `Config` says what each
+    one does.
     """
     environ = os.environ if environ is None else environ
     cwd = Path.cwd() if cwd is None else cwd
@@ -272,7 +281,6 @@ def load_config(
         "refs": 3,
         "cache_ttl": 0,
         "retry_attempts": 2,
-        "timeout": 10.0,
         "fallback_stale": False,
         "fallback_backoff": 30.0,
     }
@@ -280,6 +288,8 @@ def load_config(
     merged_assets: dict[str, object] = asdict(AssetsConfig())
     unknown_assets: list[str] = []
     problems: list[str] = []
+    # What a relative `snapshot` is taken from: the file's directory when the file names it.
+    snapshot_base = cwd
 
     if file is not None:
         data = _read_config_file(file, environ)
@@ -314,6 +324,8 @@ def load_config(
                     problems.append(_NO_SNAPSHOT)
                 elif name in _FILE_FALLBACK_KEYS:
                     values[_FILE_FALLBACK_KEYS[name]] = value
+                    if name == "snapshot":
+                        snapshot_base = file.parent
                 else:
                     unknown_fallback.append(name)
 
@@ -345,6 +357,8 @@ def load_config(
         "on_fallback": on_fallback,
     }
     values.update({k: v for k, v in code.items() if v is not None})
+    if snapshot is not None:
+        snapshot_base = cwd
     if isinstance(assets, AssetsConfig):
         merged_assets.update(asdict(assets))
     elif isinstance(assets, Mapping):
@@ -409,8 +423,9 @@ def load_config(
     attempts = values["retry_attempts"]
     if not (_is_int(attempts) and cast(int, attempts) >= 0):
         problems.append(f"retry.attempts must be zero or more, got {_show(attempts)}")
-    final_timeout = values["timeout"]
-    if not _is_seconds(final_timeout):
+    # Absent when neither the file nor code set it; a `null` in the file is refused.
+    final_timeout = values.get("timeout")
+    if "timeout" in values and not _is_seconds(final_timeout):
         problems.append(f"timeout must be zero or more seconds, got {_show(final_timeout)}")
     stale = values["fallback_stale"]
     if not isinstance(stale, bool):
@@ -427,7 +442,7 @@ def load_config(
             else None
         )
         if isinstance(named, str) and named:
-            snapshot_path = _absolute(cwd / named)
+            snapshot_path = _absolute(snapshot_base / named)
         else:
             problems.append(_NO_SNAPSHOT)
     problems.extend(f"fallback.{name} is not an option" for name in unknown_fallback)
@@ -457,7 +472,7 @@ def load_config(
             max_age=cast(int, max_age),
         ),
         retry_attempts=cast(int, attempts),
-        timeout=float(cast(float, final_timeout)),
+        timeout=None if final_timeout is None else float(cast(float, final_timeout)),
         fallback_stale=cast(bool, stale),
         fallback_backoff=float(cast(float, backoff)),
         snapshot=snapshot_path,

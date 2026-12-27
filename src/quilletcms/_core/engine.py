@@ -40,6 +40,16 @@ from quilletcms._core.urls import Query, basic_auth, delivery_url, retry_delay
 
 T = TypeVar("T")
 
+BUILT_CLIENT_TIMEOUT = 10.0
+"""The timeout of the `httpx` client the SDK builds when `timeout` is not set, in seconds."""
+
+# The phase of an `httpx.Timeout` each timeout error ran out of.
+_PHASES: tuple[tuple[type[httpx.TimeoutException], str], ...] = (
+    (httpx.ConnectTimeout, "connect"),
+    (httpx.WriteTimeout, "write"),
+    (httpx.PoolTimeout, "pool"),
+)
+
 # What `from_wire` can raise on a body of the wrong shape: a missing key, a field of the
 # wrong type, a list where an object belongs, a value a constructor refuses.
 _WRONG_SHAPE = (KeyError, TypeError, AttributeError, ValueError)
@@ -70,7 +80,7 @@ class Settings(TypedDict, total=False):
     cache_ttl: float
     assets: Mapping[str, Any] | AssetsConfig
     retry_attempts: int
-    timeout: float
+    timeout: float | None
     fallback_stale: bool
     fallback_backoff: float
     snapshot: str | os.PathLike[str] | None
@@ -174,9 +184,17 @@ class Engine:
         return cls(load_config(**settings) if config is None else config, cache, now)
 
     @property
-    def timeout(self) -> float | None:
-        """What httpx is handed as the timeout: the setting, `None` for none."""
-        return self.config.timeout or None
+    def client_timeout(self) -> float | None:
+        """The timeout of the `httpx` client the SDK builds: the setting (`None` for none
+        when it is 0), else `BUILT_CLIENT_TIMEOUT`."""
+        timeout = self.config.timeout
+        return BUILT_CLIENT_TIMEOUT if timeout is None else timeout or None
+
+    def read_timeout(self, client_timeout: httpx.Timeout) -> httpx.Timeout:
+        """The timeout a read is sent with: the setting when one is set (none when it is 0),
+        else `client_timeout`, the `httpx` client's own."""
+        timeout = self.config.timeout
+        return client_timeout if timeout is None else httpx.Timeout(timeout or None)
 
     def _url(self, path: str, query: Query | None = None) -> str:
         c = self.config
@@ -373,16 +391,19 @@ class Engine:
         so it is read as if it had no body."""
         return 200 <= status < 300 or isinstance(cause, httpx.TimeoutException)
 
-    def network_error(self, url: str, cause: BaseException) -> NetworkError:
+    def network_error(self, url: str, cause: BaseException, timeout: httpx.Timeout) -> NetworkError:
         """A request that got no answer, naming the origin and nothing more: a
-        `QuilletTimeoutError` when it ran out of time."""
+        `QuilletTimeoutError` when it ran out of time, naming the second of `timeout`, the one
+        the read was sent with, for the phase that ran out."""
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
-        error = (
-            QuilletTimeoutError(f"{origin} did not answer within {_seconds(self.config.timeout)} s")
-            if isinstance(cause, httpx.TimeoutException)
-            else NetworkError(f"Could not reach {origin}")
-        )
+        if isinstance(cause, httpx.TimeoutException):
+            phase = next((name for kind, name in _PHASES if isinstance(cause, kind)), "read")
+            # A phase with no timeout cannot run out; it is shown as 0, as `timeout=0` is.
+            seconds = _seconds(timeout.as_dict()[phase] or 0)
+            error: NetworkError = QuilletTimeoutError(f"{origin} did not answer within {seconds} s")
+        else:
+            error = NetworkError(f"Could not reach {origin}")
         error.__cause__ = cause
         return error
 

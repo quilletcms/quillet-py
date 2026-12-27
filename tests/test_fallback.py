@@ -109,7 +109,7 @@ def cut(status: int, error: type[httpx.TransportError] = httpx.ReadError) -> Ste
     return lambda request: httpx.Response(status, stream=Cut(error))
 
 
-# --- the seven cases ------------------------------------------------------------------
+# --- an outage answered from the last good copy or the snapshot -----------------------
 
 
 async def test_answers_the_last_good_copy_when_quillet_is_down(make_client: MakeClient):
@@ -193,7 +193,8 @@ async def test_a_read_timeout_is_a_timeout_error(make_client: MakeClient):
     assert err.value.status == 0
     assert isinstance(err.value, NetworkError)
     assert isinstance(err.value.__cause__, httpx.ReadTimeout)
-    assert str(err.value) == f"{API} did not answer within 10 s"
+    # No `timeout` is set, so the handed-in client's own applies: httpx's default of 5 s.
+    assert str(err.value) == f"{API} did not answer within 5 s"
     assert len(h.calls) == 1
 
 
@@ -239,21 +240,104 @@ async def test_a_timeout_is_not_retried(make_client: MakeClient):
 
 @pytest.mark.parametrize(
     ("timeout", "expected"),
-    [(None, httpx.Timeout(10.0)), (2.5, httpx.Timeout(2.5)), (0, httpx.Timeout(None))],
+    [(2.5, httpx.Timeout(2.5)), (0, httpx.Timeout(None))],
 )
 async def test_a_handed_in_http_client_is_given_the_timeout_on_each_request(
-    make_client: MakeClient, timeout: float | None, expected: httpx.Timeout
+    make_client: MakeClient, timeout: float, expected: httpx.Timeout
 ):
-    settings = {} if timeout is None else {"timeout": timeout}
-
     def answer(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=LAKE if "/lake/" in request.url.path else DOC)
 
-    h = make_client(answer, **settings)
+    h = make_client(answer, timeout=timeout)
     await run(h.client.get, KEY)
     await run(h.client.lake, "site")
     for call in h.calls:
         assert call.extensions["timeout"] == expected.as_dict()
+
+
+def _handed_in(
+    flavour_class: type[Quillet] | type[AsyncQuillet],
+    timeout: httpx.Timeout,
+    seen: list[httpx.Request],
+) -> httpx.Client | httpx.AsyncClient:
+    """An `httpx` client of `timeout` whose transport records each request."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=DOC)
+
+    transport = httpx.MockTransport(answer)
+    if flavour_class is Quillet:
+        return httpx.Client(transport=transport, timeout=timeout)
+    return httpx.AsyncClient(transport=transport, timeout=timeout)
+
+
+@pytest.mark.parametrize("flavour_class", [Quillet, AsyncQuillet])
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [({}, httpx.Timeout(2.0)), ({"timeout": 4}, httpx.Timeout(4.0))],
+)
+async def test_a_handed_in_http_client_keeps_its_own_timeout_unless_one_is_set(
+    tmp_path: Path,
+    flavour_class: type[Quillet] | type[AsyncQuillet],
+    settings: dict[str, Any],
+    expected: httpx.Timeout,
+):
+    seen: list[httpx.Request] = []
+    http = _handed_in(flavour_class, httpx.Timeout(2.0), seen)
+    client = flavour_class(
+        http_client=http,  # pyright: ignore[reportArgumentType]
+        api_url=API,
+        project="site",
+        env="prod",
+        key_id="app_1",
+        key_secret="s3cr3t",
+        cwd=tmp_path,
+        environ={},
+        **settings,
+    )
+    try:
+        await run(client.get, KEY)
+        assert [request.extensions["timeout"] for request in seen] == [expected.as_dict()]
+    finally:
+        await close(client)
+        await close(http)
+
+
+@pytest.mark.parametrize("flavour_class", [Quillet, AsyncQuillet])
+@pytest.mark.parametrize(("settings", "shown"), [({}, "2"), ({"timeout": 4}, "4")])
+async def test_a_timeout_names_the_timeout_that_applied(
+    tmp_path: Path,
+    flavour_class: type[Quillet] | type[AsyncQuillet],
+    settings: dict[str, Any],
+    shown: str,
+):
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    transport = httpx.MockTransport(slow)
+    http: httpx.Client | httpx.AsyncClient = (
+        httpx.Client(transport=transport, timeout=httpx.Timeout(9.0, read=2.0))
+        if flavour_class is Quillet
+        else httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(9.0, read=2.0))
+    )
+    client = flavour_class(
+        http_client=http,  # pyright: ignore[reportArgumentType]
+        api_url=API,
+        project="site",
+        env="prod",
+        key_id="app_1",
+        key_secret="s3cr3t",
+        cwd=tmp_path,
+        environ={},
+        **settings,
+    )
+    try:
+        with pytest.raises(QuilletTimeoutError, match=rf"^{API} did not answer within {shown} s$"):
+            await run(client.get, KEY)
+    finally:
+        await close(client)
+        await close(http)
 
 
 @pytest.mark.parametrize("flavour_class", [Quillet, AsyncQuillet])
@@ -650,29 +734,58 @@ def test_a_snapshot_for_another_project_or_env_is_refused(tmp_path: Path):
         read_snapshot(path, project="handbook", env="main")
 
 
+def _snapshot_body(**fields: Any) -> str:
+    return json.dumps({"format": 1, "project": "site", "env": "prod", "entries": {}, **fields})
+
+
 @pytest.mark.parametrize(
-    "body",
+    ("body", "sentence"),
     [
-        "not json",
-        "[]",
-        json.dumps({"format": 2, "project": "site", "env": "prod", "entries": {}}),
-        json.dumps({"format": True, "project": "site", "env": "prod", "entries": {}}),
-        json.dumps({"format": "1", "project": "site", "env": "prod", "entries": {}}),
-        json.dumps({"format": 1, "project": "site", "env": "prod"}),
-        json.dumps({"format": 1, "project": "site", "env": "prod", "entries": []}),
-        json.dumps({"format": 1, "project": "site", "env": "prod", "entries": None}),
+        ("not json", "is not valid JSON."),
+        ("[]", "is not format 1."),
+        ("1", "is not format 1."),
+        (_snapshot_body(format=2), "is not format 1."),
+        (_snapshot_body(format=True), "is not format 1."),
+        (_snapshot_body(format="1"), "is not format 1."),
+        (json.dumps({"project": "site", "env": "prod", "entries": {}}), "is not format 1."),
+        (json.dumps({"format": 1, "project": "site", "env": "prod"}), "has no entries object."),
+        (_snapshot_body(entries=[]), "has no entries object."),
+        (_snapshot_body(entries=None), "has no entries object."),
+        # The project and the environment are checked before `entries`.
+        (
+            json.dumps({"format": 1, "project": "handbook", "env": "prod"}),
+            "is for handbook/prod, not site/prod.",
+        ),
     ],
 )
-def test_a_snapshot_that_is_not_one_is_refused(tmp_path: Path, body: str):
+def test_a_snapshot_that_is_not_one_is_refused(tmp_path: Path, body: str, sentence: str):
     path = tmp_path / "snapshot.json"
     path.write_text(body, encoding="utf-8")
-    with pytest.raises(ConfigError, match=rf"^The snapshot at {path}"):
+    with pytest.raises(ConfigError) as err:
         read_snapshot(path, project="site", env="prod")
+    assert str(err.value) == f"The snapshot at {path} {sentence}"
+    assert err.value.details == {"file": str(path), "problems": [str(err.value)]}
+
+
+def test_a_snapshot_of_format_1_0_is_accepted(tmp_path: Path):
+    path = tmp_path / "snapshot.json"
+    path.write_text(_snapshot_body(format=1.0), encoding="utf-8")
+    assert read_snapshot(path, project="site", env="prod")["entries"] == {}
 
 
 def test_a_missing_snapshot_is_refused(tmp_path: Path):
-    with pytest.raises(ConfigError, match=r"could not be read"):
-        read_snapshot(tmp_path / "missing.json", project="site", env="prod")
+    path = tmp_path / "missing.json"
+    with pytest.raises(ConfigError) as err:
+        read_snapshot(path, project="site", env="prod")
+    assert str(err.value) == f"The snapshot at {path} does not exist."
+
+
+def test_a_snapshot_that_cannot_be_read_is_refused(tmp_path: Path):
+    path = tmp_path / "snapshot.json"
+    path.mkdir()  # exists, but reading it fails
+    with pytest.raises(ConfigError) as err:
+        read_snapshot(path, project="site", env="prod")
+    assert str(err.value) == f"The snapshot at {path} could not be read."
 
 
 @pytest.mark.parametrize("flavour_class", [Quillet, AsyncQuillet])
@@ -691,10 +804,44 @@ async def test_a_client_reads_its_snapshot_when_it_is_built(
     }
     with pytest.raises(ConfigError, match=r"is for handbook/prod, not site/prod\.$"):
         flavour_class(**settings, snapshot="snapshot.json")
-    with pytest.raises(ConfigError, match=r"could not be read"):
+    with pytest.raises(ConfigError, match=r"does not exist\.$"):
         flavour_class(**settings, snapshot="missing.json")
     config = load_config(**settings, snapshot="snapshot.json")
     assert config.snapshot == tmp_path / "snapshot.json"
+
+
+@pytest.mark.parametrize("flavour_class", [Quillet, AsyncQuillet])
+async def test_a_snapshot_named_in_a_parent_s_quilletrc_is_found_from_a_child_directory(
+    tmp_path: Path, flavour_class: type[Quillet] | type[AsyncQuillet]
+):
+    (tmp_path / ".quilletrc").write_text(
+        json.dumps({"fallback": {"snapshot": "snapshot.json"}}), encoding="utf-8"
+    )
+    write_snapshot(tmp_path, {"/content/guides/intro?refs=3": DOC})
+    child = tmp_path / "app" / "web"
+    child.mkdir(parents=True)
+    transport = httpx.MockTransport(down)
+    http: httpx.Client | httpx.AsyncClient = (
+        httpx.Client(transport=transport)
+        if flavour_class is Quillet
+        else httpx.AsyncClient(transport=transport)
+    )
+    client = flavour_class(
+        http_client=http,  # pyright: ignore[reportArgumentType]
+        api_url=API,
+        project="site",
+        env="prod",
+        key_id="app_1",
+        key_secret="s3cr3t",
+        cwd=child,
+        environ={},
+    )
+    try:
+        assert client.config.snapshot == tmp_path / "snapshot.json"
+        assert (await run(client.get, KEY)).key == DOC["key"]
+    finally:
+        await close(client)
+        await close(http)
 
 
 def test_a_snapshot_without_entries_holds_nothing():

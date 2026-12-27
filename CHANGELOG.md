@@ -2,11 +2,14 @@
 
 ## Unreleased
 
-- A read times out. `timeout` (seconds, default 10, `0` for none) is httpx's timeout for each
-  phase of a request: set on the `httpx` client the SDK builds, and passed with each read on
-  one handed in. A read that runs out of it raises `QuilletTimeoutError` (code `timeout`), a
-  `NetworkError` that is not retried. Before, the client the SDK built kept httpx's own five
-  seconds, and a timeout was a plain `NetworkError`.
+- A read times out. `timeout` (seconds, `0` for none) is httpx's timeout for each phase of a
+  request. Unset, the `httpx` client the SDK builds gets 10 seconds, and an `http_client`
+  handed in keeps its own timeouts: the SDK passes none of its own on a read. Set, by argument,
+  the Django `QUILLET` setting or `.quilletrc` (`0` included), it is the timeout of the client
+  the SDK builds and is passed with each read on one handed in. A read that runs out of time
+  raises `QuilletTimeoutError` (code `timeout`), a `NetworkError` that is not retried, naming
+  the timeout that applied. Before, the client the SDK built had httpx's default of 5 seconds,
+  and a timeout was a plain `NetworkError`.
 - An outage can be answered from the last good copy. An outage is a `NetworkError` (a timeout
   included) or an answer of 500 or above once the retries are spent; a 4xx is an answer, raised
   as ever. With `fallback_stale=True` the client keeps the last good answer of each read in
@@ -16,8 +19,9 @@
 - `snapshot` names a snapshot file, read and checked when the client is built, answered from
   when a read has no last good answer. Its keys carry no origin (`snapshot_key(url)`), so a
   snapshot taken against one CMS address serves a client configured with another. A file that
-  cannot be read, is not of format 1, or was taken for another project or environment is a
-  `ConfigError`.
+  does not exist or cannot be read, is not JSON, is not of format 1, was taken for another
+  project or environment, or has no `entries` object is a `ConfigError`, in the JavaScript
+  SDK's words.
 - A read answered 401, 403, 404 or 410 is withdrawn: its last good copy is dropped and its
   snapshot entry is not used until it next answers well. Any answer below 500 ends an outage.
   Reads with `at` or `preview` never fall back.
@@ -25,9 +29,10 @@
   served from a fallback; what it raises is ignored. `client.status()` returns a `Status`
   (`degraded`, `since`, `last_error`).
 - `.quilletrc` takes `timeout` and `fallback: {stale, backoff, snapshot}`, the JavaScript SDK's
-  keys; a relative `fallback.snapshot` is taken from the working directory. The Django
-  `QUILLET` setting takes `timeout`, `fallback_stale`, `fallback_backoff`, `snapshot` and
-  `on_fallback` by name.
+  keys; a relative `fallback.snapshot` there is taken from the directory of that file. A
+  relative `snapshot` given in code or in the Django setting is taken from the working
+  directory, and an absolute one is used as it is. The Django `QUILLET` setting takes
+  `timeout`, `fallback_stale`, `fallback_backoff`, `snapshot` and `on_fallback` by name.
 - An error answer whose body the network cuts off is read by its status alone.
 - `httpx` 0.28.1 and later is accepted.
 

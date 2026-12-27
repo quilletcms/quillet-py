@@ -54,7 +54,8 @@ _DELIVERY_ROOT = re.compile(r"/d/v1/[^/]+/[^/]+(.*)\Z", re.DOTALL)
 def snapshot_key(url: str) -> str:
     """The key a read is filed under in a snapshot: the same for the same request whatever
     the origin, so a snapshot made against one CMS address serves a client configured with
-    another, and the same string the JavaScript client's `snapshotKey` gives.
+    another, and, for a request URL as a client builds it, the same string the JavaScript
+    client's `snapshotKey` gives.
 
     1. Path. The URL's path as written, percent-encoded and never decoded. From the first
        `/d/v1/` followed by two non-empty segments (the project and the environment), only
@@ -93,30 +94,40 @@ def _refused(message: str, path: Path) -> ConfigError:
 
 
 def read_snapshot(path: str | os.PathLike[str], *, project: str, env: str) -> dict[str, Any]:
-    """The snapshot at `path`, checked: a JSON object of `format` 1 whose `entries` is an
-    object, taken for `project` and `env`. Anything else is a `ConfigError`."""
+    """The snapshot at `path`, checked as the JavaScript client's `loadSnapshot` checks it
+    and refused in the same sentences, each naming the path: a file that does not exist or
+    cannot be read, one that is not JSON, one that is not an object of `format` 1 (`1.0` is
+    the same number in JSON; `true` is not), one taken for another project or environment,
+    and one whose `entries` is missing or not an object, in that order. Each is a
+    `ConfigError`. `path` is used as given; `load_config` has made it absolute."""
     file = Path(path)
     try:
-        raw: object = json.loads(file.read_text(encoding="utf-8"))
-    except OSError as cause:
-        raise _refused(f"The snapshot at {file} could not be read: {cause}", file) from None
-    except ValueError as cause:
-        raise _refused(f"The snapshot at {file} is not valid JSON: {cause}", file) from None
-    if not isinstance(raw, dict):
-        raise _refused(f"The snapshot at {file} must hold one object", file)
+        text = file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise _refused(f"The snapshot at {file} does not exist.", file) from None
+    except (OSError, UnicodeDecodeError):
+        raise _refused(f"The snapshot at {file} could not be read.", file) from None
+    try:
+        raw: object = json.loads(text)
+    except ValueError:
+        raise _refused(f"The snapshot at {file} is not valid JSON.", file) from None
+    form = cast(dict[str, Any], raw).get("format") if isinstance(raw, dict) else None
+    if not (_is_number(form) and form == 1):
+        raise _refused(f"The snapshot at {file} is not format 1.", file)
     snapshot = cast(dict[str, Any], raw)
-    form = snapshot.get("format")
-    if not (type(form) is int and form == 1):
-        raise _refused(f"The snapshot at {file} is not of format 1", file)
-    if not isinstance(snapshot.get("entries"), dict):
-        raise _refused(f"The snapshot at {file} has no entries object", file)
     taken_for = (snapshot.get("project"), snapshot.get("env"))
     if taken_for != (project, env):
         raise _refused(
             f"The snapshot at {file} is for {taken_for[0]}/{taken_for[1]}, not {project}/{env}.",
             file,
         )
+    if not isinstance(snapshot.get("entries"), dict):
+        raise _refused(f"The snapshot at {file} has no entries object.", file)
     return snapshot
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 # Answers that say a read is gone for this key: its fallbacks must not bring it back.

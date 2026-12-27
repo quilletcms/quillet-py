@@ -47,8 +47,8 @@ class AsyncQuillet:
     turns the response store off; by default the client has its own `ResponseCache`.
     `timeout` and the outage fallback (`fallback_stale`, `fallback_backoff`, `snapshot`,
     `on_fallback`) are settings too; `Config` says what each does.
-    An `http_client` handed in is used as is, but for the `timeout` each read passes it, and
-    is left open by `aclose()`.
+    An `http_client` handed in is used as is and left open by `aclose()`. It keeps its own
+    timeouts unless `timeout` is set, which is then passed with each read.
     """
 
     config: Config
@@ -69,7 +69,9 @@ class AsyncQuillet:
         self.assets = self._engine.assets
         self._owns_http = http_client is None
         self._http = (
-            httpx.AsyncClient(timeout=self._engine.timeout) if http_client is None else http_client
+            httpx.AsyncClient(timeout=self._engine.client_timeout)
+            if http_client is None
+            else http_client
         )
         self._sleep = _sleep
 
@@ -91,6 +93,7 @@ class AsyncQuillet:
         read = engine.begin(url, cacheable)
         if read.stored is not None:
             return engine.stored(read, shape)
+        timeout = engine.read_timeout(self._http.timeout)
         attempt = 0
         while True:
             try:
@@ -99,7 +102,7 @@ class AsyncQuillet:
                     url,
                     headers=read.headers,
                     follow_redirects=False,
-                    timeout=engine.timeout,
+                    timeout=timeout,
                 ) as res:
                     wait = engine.retry_after(res.status_code, res.headers, attempt)
                     if wait is None:
@@ -111,7 +114,7 @@ class AsyncQuillet:
                             body = b""
                         return engine.finish(read, res.status_code, res.headers, body, shape)
             except httpx.RequestError as cause:
-                return engine.failed(read, engine.network_error(url, cause), shape)
+                return engine.failed(read, engine.network_error(url, cause, timeout), shape)
             await self._sleep(wait)
             attempt += 1
 

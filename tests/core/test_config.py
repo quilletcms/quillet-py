@@ -1,5 +1,7 @@
 import json
 import re
+import threading
+import typing
 from pathlib import Path
 from typing import Any
 
@@ -381,7 +383,43 @@ def test_the_secret_stays_out_of_repr_and_public_dict(tmp_path: Path) -> None:
         "cache_ttl": 0,
         "assets": {"mode": "proxy", "path": "/media", "proxy_public": False, "max_age": 300},
         "retry_attempts": 2,
+        "timeout": None,
+        "fallback_stale": False,
+        "fallback_backoff": 30.0,
+        "snapshot": None,
     }
+
+
+class _Metrics:
+    """A listener's owner that cannot be copied, as one holding a lock cannot."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.seen: list[object] = []
+
+    def on_fallback(self, event: object) -> None:
+        with self.lock:
+            self.seen.append(event)
+
+
+def test_public_dict_leaves_a_bound_method_listener_alone(tmp_path: Path) -> None:
+    metrics = _Metrics()
+    config = load_config(
+        on_fallback=metrics.on_fallback,
+        snapshot="snapshot.json",
+        cwd=tmp_path,
+        environ=FULL,
+    )
+    public = config.public_dict()
+    assert "on_fallback" not in public
+    assert public["snapshot"] == str(tmp_path / "snapshot.json")
+    assert config.on_fallback == metrics.on_fallback
+
+
+def test_the_config_type_hints_resolve() -> None:
+    hints = typing.get_type_hints(Config)
+    assert hints["timeout"] == float | None
+    assert "on_fallback" in hints
 
 
 def test_the_config_is_frozen(tmp_path: Path) -> None:
@@ -449,3 +487,181 @@ def test_an_assets_keyword_that_is_not_a_mapping_is_a_problem(tmp_path: Path) ->
     with pytest.raises(ConfigError) as error:
         load_config(assets=["proxy"], cwd=tmp_path, environ=FULL)  # pyright: ignore[reportArgumentType]
     assert problems(error) == ['assets must be an object, got ["proxy"]']
+
+
+# the timeout and the outage fallback
+
+
+def test_timeout_and_fallback_default(tmp_path: Path) -> None:
+    config = load_config(cwd=tmp_path, environ=FULL)
+    assert config.timeout is None
+    assert config.fallback_stale is False
+    assert config.fallback_backoff == 30.0
+    assert config.snapshot is None
+    assert config.on_fallback is None
+
+
+def test_timeout_and_fallback_from_the_file(tmp_path: Path) -> None:
+    write(tmp_path, ".quilletrc", {"timeout": 2, "fallback": {"stale": True, "backoff": 5}})
+    config = load_config(cwd=tmp_path, environ=FULL)
+    assert config.timeout == 2.0
+    assert isinstance(config.timeout, float)
+    assert config.fallback_stale is True
+    assert config.fallback_backoff == 5.0
+    assert isinstance(config.fallback_backoff, float)
+
+
+def test_an_unknown_fallback_key_is_a_config_error(tmp_path: Path) -> None:
+    write(tmp_path, ".quilletrc", {"fallback": {"bogus": 1}})
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL)
+    assert problems(error) == ["fallback.bogus is not an option"]
+
+
+@pytest.mark.parametrize("value", [True, "stale", [], [True], None, 5])
+def test_a_fallback_that_is_not_an_object_is_a_config_error(tmp_path: Path, value: Any) -> None:
+    write(tmp_path, ".quilletrc", {"fallback": value})
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL)
+    shown = value if isinstance(value, str) else json.dumps(value)
+    assert problems(error) == [f"fallback must be an object, got {shown}"]
+
+
+def test_a_relative_snapshot_path_in_the_file_is_taken_from_the_file_s_directory(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, ".quilletrc", {"fallback": {"snapshot": "snapshots/site.json"}})
+    child = tmp_path / "app" / "web"
+    child.mkdir(parents=True)
+    config = load_config(cwd=child, environ=FULL)
+    assert config.snapshot == tmp_path / "snapshots" / "site.json"
+
+
+def test_a_relative_snapshot_path_in_quillet_config_is_taken_from_that_file_s_directory(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, "conf/quillet.json", {"fallback": {"snapshot": "site.json"}})
+    config = load_config(cwd=tmp_path, environ={**FULL, "QUILLET_CONFIG": "conf/quillet.json"})
+    assert config.snapshot == tmp_path / "conf" / "site.json"
+
+
+def test_a_relative_snapshot_path_in_code_is_taken_from_the_working_directory(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, ".quilletrc", {"fallback": {"snapshot": "snapshots/site.json"}})
+    child = tmp_path / "app"
+    child.mkdir()
+    config = load_config(snapshot="snapshots/site.json", cwd=child, environ=FULL)
+    assert config.snapshot == child / "snapshots" / "site.json"
+
+
+def test_an_absolute_snapshot_path_is_used_as_it_is(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere" / "site.json"
+    write(tmp_path, ".quilletrc", {"fallback": {"snapshot": str(elsewhere)}})
+    child = tmp_path / "app"
+    child.mkdir()
+    assert load_config(cwd=child, environ=FULL).snapshot == elsewhere
+    assert load_config(snapshot=elsewhere, cwd=child, environ={**FULL}).snapshot == elsewhere
+
+
+def test_code_wins_over_the_file_for_the_new_settings(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        ".quilletrc",
+        {"timeout": 2, "fallback": {"stale": False, "backoff": 5, "snapshot": "a.json"}},
+    )
+    seen: list[object] = []
+    config = load_config(
+        timeout=0,
+        fallback_stale=True,
+        fallback_backoff=0,
+        snapshot=tmp_path / "b.json",
+        on_fallback=seen.append,
+        cwd=tmp_path,
+        environ=FULL,
+    )
+    assert config.timeout == 0
+    assert config.fallback_stale is True
+    assert config.fallback_backoff == 0
+    assert config.snapshot == tmp_path / "b.json"
+    assert config.on_fallback == seen.append
+
+
+def test_the_file_keeps_its_fallback_keys_that_code_does_not_set(tmp_path: Path) -> None:
+    write(tmp_path, ".quilletrc", {"fallback": {"stale": True, "backoff": 5}})
+    config = load_config(fallback_backoff=1, cwd=tmp_path, environ=FULL)
+    assert config.fallback_stale is True
+    assert config.fallback_backoff == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        ({"timeout": -1}, "timeout must be zero or more seconds, got -1"),
+        ({"timeout": "10"}, "timeout must be zero or more seconds, got 10"),
+        ({"timeout": True}, "timeout must be zero or more seconds, got true"),
+        ({"timeout": None}, "timeout must be zero or more seconds, got null"),
+        ({"fallback": {"stale": "yes"}}, "fallback.stale must be true or false, got yes"),
+        ({"fallback": {"stale": 1}}, "fallback.stale must be true or false, got 1"),
+        ({"fallback": {"backoff": -5}}, "fallback.backoff must be zero or more seconds, got -5"),
+        (
+            {"fallback": {"backoff": None}},
+            "fallback.backoff must be zero or more seconds, got null",
+        ),
+        ({"fallback": {"snapshot": ""}}, "fallback.snapshot must be the path of a snapshot file"),
+        ({"fallback": {"snapshot": 3}}, "fallback.snapshot must be the path of a snapshot file"),
+        ({"fallback": {"snapshot": None}}, "fallback.snapshot must be the path of a snapshot file"),
+        ({"onFallback": "log"}, None),
+    ],
+)
+def test_a_bad_timeout_or_fallback_in_the_file_is_a_problem(
+    tmp_path: Path, content: dict[str, Any], problem: str | None
+) -> None:
+    write(tmp_path, ".quilletrc", content)
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL)
+    if problem is None:
+        assert "has unknown keys: onFallback" in str(error.value)
+    else:
+        assert problems(error) == [problem]
+
+
+@pytest.mark.parametrize(
+    ("settings", "problem"),
+    [
+        ({"timeout": float("inf")}, "timeout must be zero or more seconds, got Infinity"),
+        ({"timeout": float("nan")}, "timeout must be zero or more seconds, got NaN"),
+        (
+            {"fallback_backoff": float("inf")},
+            "fallback.backoff must be zero or more seconds, got Infinity",
+        ),
+        ({"fallback_stale": 1}, "fallback.stale must be true or false, got 1"),
+        ({"snapshot": ""}, "fallback.snapshot must be the path of a snapshot file"),
+        ({"on_fallback": "log"}, "on_fallback must be callable, got log"),
+    ],
+)
+def test_a_bad_timeout_or_fallback_keyword_is_a_problem(
+    tmp_path: Path, settings: dict[str, Any], problem: str
+) -> None:
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL, **settings)
+    assert problems(error) == [problem]
+
+
+async def _async_listener(event: object) -> None:
+    pass
+
+
+class _AsyncCallable:
+    async def __call__(self, event: object) -> None:
+        pass
+
+
+@pytest.mark.parametrize("listener", [_async_listener, _AsyncCallable()], ids=["def", "call"])
+def test_a_coroutine_function_as_on_fallback_is_refused(tmp_path: Path, listener: Any) -> None:
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL, on_fallback=listener)
+    assert problems(error) == [
+        "on_fallback must be a plain function, as it is called synchronously,"
+        " got a coroutine function"
+    ]

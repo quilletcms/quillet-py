@@ -1,8 +1,9 @@
 """Every rule of a read that needs no network, shared by the sync and the async client.
 
-A client asks the engine for a URL, then `begin`s the read (a fresh stored body, or
-the headers to send), sends the request, asks `retry_after` whether to send it again,
-and hands the answer to `finish`. Only the sending and the sleeping are the client's.
+A client asks the engine for a URL, then `begin`s the read (a fresh stored body or a
+fallback, or the headers to send), sends the request, asks `retry_after` whether to send it
+again, and hands the answer to `finish`, or a request that got none to `failed`. Only the
+sending and the sleeping are the client's.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import copy
 import dataclasses
 import enum
 import json
+import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,16 +21,35 @@ from pathlib import Path
 from typing import Any, TypedDict, TypeVar, cast
 from urllib.parse import urlsplit
 
+import httpx
+
 from quilletcms._core.assets import asset_url, convert_assets, proxy_path, signed_url, srcset
 from quilletcms._core.cache import CacheEntry, CacheStore, ResponseCache
 from quilletcms._core.config import AssetsConfig, Config, load_config
-from quilletcms._core.errors import NetworkError, QuilletError, error_from_response
+from quilletcms._core.errors import (
+    NetworkError,
+    QuilletError,
+    QuilletTimeoutError,
+    error_from_response,
+    is_quillet_answer,
+)
+from quilletcms._core.fallback import Fallback, FallbackEvent, Status, read_snapshot
 from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_value
 from quilletcms._core.keys import assert_key, assert_lake_name, assert_prefix
 from quilletcms._core.models import Document, Json, Lake, Listing, SearchResult
 from quilletcms._core.urls import Query, basic_auth, delivery_url, retry_delay
 
 T = TypeVar("T")
+
+BUILT_CLIENT_TIMEOUT = 10.0
+"""The timeout of the `httpx` client the SDK builds when `timeout` is not set, in seconds."""
+
+# The phase of an `httpx.Timeout` each timeout error ran out of.
+_PHASES: tuple[tuple[type[httpx.TimeoutException], str], ...] = (
+    (httpx.ConnectTimeout, "connect"),
+    (httpx.WriteTimeout, "write"),
+    (httpx.PoolTimeout, "pool"),
+)
 
 # What `from_wire` can raise on a body of the wrong shape: a missing key, a field of the
 # wrong type, a list where an object belongs, a value a constructor refuses.
@@ -59,6 +81,11 @@ class Settings(TypedDict, total=False):
     cache_ttl: float
     assets: Mapping[str, Any] | AssetsConfig
     retry_attempts: int
+    timeout: float | None
+    fallback_stale: bool
+    fallback_backoff: float
+    snapshot: str | os.PathLike[str] | None
+    on_fallback: Callable[[FallbackEvent], None] | None
     cwd: Path
     environ: Mapping[str, str]
 
@@ -77,8 +104,9 @@ class AssetHelpers:
 class Begun:
     """A read between `Engine.begin` and `Engine.finish`.
 
-    `stored` is a copy of a fresh stored body: nothing need be sent. Otherwise the
-    request goes to `url` with `headers`, and `entry` is the stale entry it revalidates.
+    `stored` is a copy of a fresh stored body, or of the read's fallback inside the
+    back-off window: nothing need be sent. Otherwise the request goes to `url` with
+    `headers`, and `entry` is the stale entry it revalidates.
     """
 
     url: str
@@ -88,17 +116,27 @@ class Begun:
     entry: CacheEntry | None = None
 
 
+def iso_instant(at: datetime) -> str:
+    """What JavaScript's `toISOString` writes for a timezone-aware `at`: UTC, milliseconds,
+    `Z`."""
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _iso(at: At) -> str | None:
     if not isinstance(at, datetime):
         return at
     if at.utcoffset() is None:
         raise QuilletError("at must be timezone-aware", status=0, code="invalid_at")
-    # What JavaScript's `toISOString` writes: UTC, milliseconds, `Z`.
-    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso_instant(at)
 
 
 def _header(headers: Mapping[str, str], name: str) -> str | None:
     return next((v for k, v in headers.items() if k.lower() == name), None)
+
+
+def _seconds(value: float) -> str:
+    """A number of seconds as configured: `10`, not `10.0`."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
 def _tags(tags: Sequence[str] | None) -> str | None:
@@ -114,19 +152,55 @@ class Engine:
     config: Config
     assets: AssetHelpers
 
-    def __init__(self, config: Config, cache: CacheStore | None | Default = DEFAULT) -> None:
-        """`cache` not given is a fresh `ResponseCache`; `None` is no store."""
+    def __init__(
+        self,
+        config: Config,
+        cache: CacheStore | None | Default = DEFAULT,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        """`cache` not given is a fresh `ResponseCache`; `None` is no store. `now` is the
+        clock of the back-off window and of `status()`, in seconds. The snapshot, if the
+        configuration names one, is read and checked here."""
         self.config = config
         self._cache = ResponseCache() if cache is DEFAULT else cache
         self._authorization = basic_auth(config.key_id, config.key_secret)
         self.assets = AssetHelpers(resolve_markdown_url=self.resolve_markdown_url)
+        snapshot = (
+            None
+            if config.snapshot is None
+            else read_snapshot(config.snapshot, project=config.project, env=config.env)
+        )
+        self._fallback = Fallback(
+            stale=config.fallback_stale,
+            backoff=config.fallback_backoff,
+            snapshot=snapshot,
+            now=now,
+            on_fallback=config.on_fallback,
+        )
 
     @classmethod
     def resolve(
-        cls, config: Config | None, settings: Settings, cache: CacheStore | None | Default
+        cls,
+        config: Config | None,
+        settings: Settings,
+        cache: CacheStore | None | Default,
+        now: Callable[[], float] = time.time,
     ) -> Engine:
         """The engine for a client: `config` as given, else `load_config(**settings)`."""
-        return cls(load_config(**settings) if config is None else config, cache)
+        return cls(load_config(**settings) if config is None else config, cache, now)
+
+    @property
+    def client_timeout(self) -> float | None:
+        """The timeout of the `httpx` client the SDK builds: the setting (`None` for none
+        when it is 0), else `BUILT_CLIENT_TIMEOUT`."""
+        timeout = self.config.timeout
+        return BUILT_CLIENT_TIMEOUT if timeout is None else timeout or None
+
+    def read_timeout(self, client_timeout: httpx.Timeout) -> httpx.Timeout:
+        """The timeout a read is sent with: the setting when one is set (none when it is 0),
+        else `client_timeout`, the `httpx` client's own."""
+        timeout = self.config.timeout
+        return client_timeout if timeout is None else httpx.Timeout(timeout or None)
 
     def _url(self, path: str, query: Query | None = None) -> str:
         c = self.config
@@ -223,18 +297,27 @@ class Engine:
         return self._cache if cacheable else None
 
     def begin(self, url: str, cacheable: bool) -> Begun:
-        """The read of `url`: a copy of a fresh stored body (send nothing), or the headers
-        to send and the stale entry, if any, that the request revalidates."""
+        """The read of `url`: a copy of a fresh stored body, or inside the back-off window of
+        its fallback (send nothing); else the headers to send and the stale entry, if any,
+        that the request revalidates."""
         headers = {"Authorization": self._authorization, "Accept": "application/json"}
         store = self._store(cacheable)
         entry = store.get(url) if store is not None else None
+        if entry is not None and store is not None and store.is_fresh(entry, self.config.cache_ttl):
+            self._fallback.touch(url)
+            return Begun(url, cacheable, headers, stored=copy.deepcopy(entry.body))
+        early = self._fallback.during_backoff(url) if cacheable else None
+        if early is not None:
+            return Begun(url, cacheable, headers, stored=early.body)
         if entry is None or store is None:
             return Begun(url, cacheable, headers)
-        if store.is_fresh(entry, self.config.cache_ttl):
-            return Begun(url, cacheable, headers, stored=copy.deepcopy(entry.body))
         if entry.etag:
             headers["If-None-Match"] = entry.etag
         return Begun(url, cacheable, headers, entry=entry)
+
+    def stored(self, read: Begun, shape: Callable[[Json], T]) -> T:
+        """What `begin` answered without the network, passed through `shape`."""
+        return self._shape(read.stored, shape, "An answer kept for this read")
 
     def retry_after(self, status: int, headers: Mapping[str, str], attempt: int) -> float | None:
         """Seconds to wait before sending again, or `None` to take this answer.
@@ -263,9 +346,11 @@ class Engine:
         if status == 304 and store is not None and read.entry is not None:
             entry = read.entry
             store.set(url, entry.body, entry.etag)
+            self._fallback.succeeded(url, entry.body, read.cacheable)
             return shape(copy.deepcopy(entry.body))
         if not 200 <= status < 300:
-            raise error_from_response(status, headers, body, self.config.key_secret)
+            error = error_from_response(status, headers, body, self.config.key_secret)
+            return self.failed(read, error, shape, own=is_quillet_answer(body))
         try:
             parsed: object = json.loads(body)
         except ValueError:
@@ -277,26 +362,65 @@ class Engine:
                 code="invalid_response",
             )
         answer = cast(dict[str, Json], parsed)
-        # Copied before shaping, so the store keeps the body exactly as it arrived.
-        kept = copy.deepcopy(answer) if store is not None else None
+        # Copied before shaping, so the store and the last good answers keep the body exactly
+        # as it arrived. Neither changes it in place, so they may share the copy.
+        keep = store is not None or self._fallback.keeps(read.cacheable)
+        kept = copy.deepcopy(answer) if keep else None
+        shaped = self._shape(answer, shape, f"Quillet answered {status} with a body", status)
+        if store is not None:
+            store.set(url, kept, _header(headers, "etag"))
+        self._fallback.succeeded(url, kept, read.cacheable)
+        return shaped
+
+    def _shape(self, raw: Json, shape: Callable[[Json], T], what: str, status: int = 0) -> T:
         try:
-            shaped = shape(answer)
+            return shape(raw)
         except _WRONG_SHAPE:
             raise QuilletError(
-                f"Quillet answered {status} with a body that is not the expected shape",
+                f"{what} that is not the expected shape",
                 status=status,
                 code="invalid_response",
             ) from None
-        if store is not None:
-            store.set(url, kept, _header(headers, "etag"))
-        return shaped
 
-    def network_error(self, url: str, cause: BaseException) -> NetworkError:
-        """A request that got no answer, naming the origin and nothing more."""
+    def failed(
+        self, read: Begun, error: QuilletError, shape: Callable[[Json], T], *, own: bool = False
+    ) -> T:
+        """The read's fallback, passed through `shape`, when `error` is an outage and the
+        read has one; else `error` is raised. An answer below 500 ends an outage, and a 401,
+        403, 404 or 410 withdraws the read from its fallbacks when it is Quillet's own (`own`:
+        its body is Quillet's error envelope, a JSON object with a string `error`). The same
+        status from something in front of Quillet, such as a proxy's HTML page, or with a
+        body that is empty or was cut off, withdraws nothing."""
+        served = self._fallback.failed(read.url, error, read.cacheable, own=own)
+        if served is None:
+            raise error
+        return self._shape(served.body, shape, "An answer kept for this read")
+
+    def body_lost(self, status: int, cause: httpx.RequestError) -> bool:
+        """Whether a body the network cut off fails the read: a good answer's does, and so
+        does any that ran out of time. An error answer's status alone decides what it means,
+        so it is read as if it had no body."""
+        return 200 <= status < 300 or isinstance(cause, httpx.TimeoutException)
+
+    def network_error(self, url: str, cause: BaseException, timeout: httpx.Timeout) -> NetworkError:
+        """A request that got no answer, naming the origin and nothing more: a
+        `QuilletTimeoutError` when it ran out of time, naming the second of `timeout`, the one
+        the read was sent with, for the phase that ran out."""
         parts = urlsplit(url)
-        error = NetworkError(f"Could not reach {parts.scheme}://{parts.netloc}")
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if isinstance(cause, httpx.TimeoutException):
+            phase = next((name for kind, name in _PHASES if isinstance(cause, kind)), "read")
+            # A phase with no timeout cannot run out; it is shown as 0, as `timeout=0` is.
+            seconds = _seconds(timeout.as_dict()[phase] or 0)
+            error: NetworkError = QuilletTimeoutError(f"{origin} did not answer within {seconds} s")
+        else:
+            error = NetworkError(f"Could not reach {origin}")
         error.__cause__ = cause
         return error
+
+    def status(self) -> Status:
+        """Whether the client is answering through an outage, since when, and with what."""
+        return self._fallback.status()
 
     # --- shaping ------------------------------------------------------------------------
 
@@ -339,7 +463,8 @@ class Engine:
 
         A key also drops every stored lake: any copy may sit in any lake and the
         client cannot tell which. `_lakes/<name>`, a webhook's key for a lake, is
-        covered by the same rule.
+        covered by the same rule. The last good answers `fallback_stale` keeps are never
+        touched.
         """
         if self._cache is None:
             return

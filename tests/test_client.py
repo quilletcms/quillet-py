@@ -609,7 +609,7 @@ async def test_a_304_with_nothing_stored_is_an_error(make_client: MakeClient):
     assert err.value.code == "http_304"
 
 
-@pytest.mark.parametrize("exc", [httpx.ReadTimeout, httpx.ConnectError, httpx.DecodingError])
+@pytest.mark.parametrize("exc", [httpx.ReadError, httpx.ConnectError, httpx.DecodingError])
 async def test_a_request_failure_is_a_network_error_naming_only_the_origin(
     make_client: MakeClient, exc: type[httpx.RequestError]
 ):

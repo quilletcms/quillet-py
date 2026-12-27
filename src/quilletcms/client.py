@@ -19,6 +19,7 @@ import httpx
 from quilletcms._core.cache import CacheStore
 from quilletcms._core.config import Config
 from quilletcms._core.engine import DEFAULT, AssetHelpers, At, Default, Engine, Settings, T
+from quilletcms._core.fallback import Status
 from quilletcms._core.interpolate import Missing, Vars
 from quilletcms._core.models import (
     Document,
@@ -44,7 +45,10 @@ class Quillet:
 
     `Quillet(**settings)` resolves its configuration with `load_config`. `cache=None`
     turns the response store off; by default the client has its own `ResponseCache`.
-    An `http_client` handed in is used as is and left open by `close()`.
+    `timeout` and the outage fallback (`fallback_stale`, `fallback_backoff`, `snapshot`,
+    `on_fallback`) are settings too; `Config` says what each does.
+    An `http_client` handed in is used as is and left open by `close()`. It keeps its own
+    timeouts unless `timeout` is set, which is then passed with each read.
     """
 
     config: Config
@@ -56,14 +60,19 @@ class Quillet:
         http_client: httpx.Client | None = None,
         cache: CacheStore | None | Default = DEFAULT,
         _sleep: Callable[[float], None] = time.sleep,
+        _now: Callable[[], float] = time.time,
         _config: Config | None = None,
         **settings: Unpack[Settings],
     ) -> None:
-        self._engine = Engine.resolve(_config, settings, cache)
+        self._engine = Engine.resolve(_config, settings, cache, _now)
         self.config = self._engine.config
         self.assets = self._engine.assets
         self._owns_http = http_client is None
-        self._http = httpx.Client() if http_client is None else http_client
+        self._http = (
+            httpx.Client(timeout=self._engine.client_timeout)
+            if http_client is None
+            else http_client
+        )
         self._sleep = _sleep
 
     @classmethod
@@ -74,27 +83,46 @@ class Quillet:
         http_client: httpx.Client | None = None,
         cache: CacheStore | None | Default = DEFAULT,
         _sleep: Callable[[float], None] = time.sleep,
+        _now: Callable[[], float] = time.time,
     ) -> Quillet:
         """A client for an already resolved configuration."""
-        return cls(http_client=http_client, cache=cache, _sleep=_sleep, _config=config)
+        return cls(http_client=http_client, cache=cache, _sleep=_sleep, _now=_now, _config=config)
 
     def _read(self, url: str, cacheable: bool, shape: Callable[[Json], T]) -> T:
         engine = self._engine
         read = engine.begin(url, cacheable)
         if read.stored is not None:
-            return shape(read.stored)
+            return engine.stored(read, shape)
+        timeout = engine.read_timeout(self._http.timeout)
         attempt = 0
         while True:
             try:
-                res = self._http.get(url, headers=read.headers, follow_redirects=False)
+                with self._http.stream(
+                    "GET",
+                    url,
+                    headers=read.headers,
+                    follow_redirects=False,
+                    timeout=timeout,
+                ) as res:
+                    wait = engine.retry_after(res.status_code, res.headers, attempt)
+                    if wait is None:
+                        try:
+                            body = res.read()
+                        except httpx.RequestError as cause:
+                            if engine.body_lost(res.status_code, cause):
+                                raise
+                            body = b""
+                        return engine.finish(read, res.status_code, res.headers, body, shape)
             except httpx.RequestError as cause:
-                raise engine.network_error(url, cause) from cause
-            wait = engine.retry_after(res.status_code, res.headers, attempt)
-            if wait is None:
-                return engine.finish(read, res.status_code, res.headers, res.content, shape)
-            res.close()
+                return engine.failed(read, engine.network_error(url, cause, timeout), shape)
             self._sleep(wait)
             attempt += 1
+
+    def _answer(self, url: str) -> Json:
+        """The body of `url`'s answer as it came, for `write_snapshot`: sent with the
+        delivery key, timeout and retries of every read, never stored, and never answered
+        from a fallback."""
+        return self._read(url, False, lambda raw: raw)
 
     def get(
         self,
@@ -252,8 +280,14 @@ class Quillet:
         return render_with_default_resolver(text, self.assets.resolve_markdown_url, options)
 
     def invalidate(self, key: str | None = None) -> None:
-        """Drops what the store holds for `key` and every stored lake, or everything."""
+        """Drops what the store holds for `key` and every stored lake, or everything. The last
+        good answers kept for `fallback_stale` are not touched."""
         self._engine.invalidate(key)
+
+    def status(self) -> Status:
+        """Whether the client is answering through an outage, since when, and with what error.
+        Cheap, and never touches the network: for a health check."""
+        return self._engine.status()
 
     def stream(
         self, method: str, url: str, headers: Mapping[str, str]

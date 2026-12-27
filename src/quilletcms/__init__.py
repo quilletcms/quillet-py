@@ -10,9 +10,11 @@ from quilletcms._core.errors import (
     NetworkError,
     NotFoundError,
     QuilletError,
+    QuilletTimeoutError,
     RateLimitedError,
     UnauthorizedError,
 )
+from quilletcms._core.fallback import FallbackEvent, Status, snapshot_key
 from quilletcms._core.interpolate import apply_vars, interpolate
 from quilletcms._core.keys import KEY_PATTERN, LAKE_NAME_PATTERN, PREFIX_PATTERN
 from quilletcms._core.models import (
@@ -35,8 +37,9 @@ from quilletcms._core.tree import WALK_DEPTH
 from quilletcms.aclient import AsyncQuillet
 from quilletcms.client import Quillet
 from quilletcms.markdown import ResolveAssetUrl, heading_slug, heading_slugs, render_markdown
+from quilletcms.snapshot import load_snapshot, write_snapshot
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 __all__ = [
     "ASSET_ID_PATTERN",
@@ -47,6 +50,7 @@ __all__ = [
     "Config",
     "ConfigError",
     "Document",
+    "FallbackEvent",
     "Folder",
     "FolderMeta",
     "FolderNode",
@@ -64,12 +68,14 @@ __all__ = [
     "PREFIX_PATTERN",
     "Quillet",
     "QuilletError",
+    "QuilletTimeoutError",
     "RateLimitedError",
     "ResolveAssetUrl",
     "ResponseCache",
     "SearchHit",
     "SearchMeta",
     "SearchResult",
+    "Status",
     "UnauthorizedError",
     "WALK_DEPTH",
     "WalkEntry",
@@ -82,8 +88,11 @@ __all__ = [
     "is_asset",
     "is_ref",
     "load_config",
+    "load_snapshot",
     "render_markdown",
     "signed_url",
+    "snapshot_key",
     "srcset",
     "walk_body",
+    "write_snapshot",
 ]

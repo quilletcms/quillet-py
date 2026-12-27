@@ -11,6 +11,7 @@ from quilletcms._core.errors import (
     NetworkError,
     NotFoundError,
     QuilletError,
+    QuilletTimeoutError,
     RateLimitedError,
     UnauthorizedError,
     error_from_response,
@@ -147,6 +148,9 @@ def test_classes_carry_status_and_code_and_are_quillet_errors():
     assert ConfigError("bad", {"problems": ["x"]}).details == {"problems": ["x"]}
     for cls in (NotFoundError, UnauthorizedError, RateLimitedError, NetworkError):
         assert issubclass(cls, QuilletError)
+    timeout = QuilletTimeoutError("slow")
+    assert (timeout.status, timeout.code, str(timeout)) == (0, "timeout", "slow")
+    assert isinstance(timeout, NetworkError)
 
 
 def test_quillet_error_defaults_details_to_an_empty_dict():
@@ -181,6 +185,7 @@ ERRORS = [
     UnauthorizedError("Denied", status=403, code="forbidden"),
     RateLimitedError("Slow down", status=429, code="rate_limited", details={}, retry_after=2.5),
     NetworkError("Could not reach https://cms.test"),
+    QuilletTimeoutError("https://cms.test did not answer within 10 s"),
     ConfigError("bad", {"file": None, "problems": ["bad"]}),
     MissingVariableError("user.name", key="landing/hero", path="title"),
 ]

@@ -51,11 +51,13 @@ PUBLIC = [
     "is_asset",
     "is_ref",
     "load_config",
+    "load_snapshot",
     "render_markdown",
     "signed_url",
     "snapshot_key",
     "srcset",
     "walk_body",
+    "write_snapshot",
 ]
 
 
@@ -77,7 +79,7 @@ def test_importing_the_package_imports_no_framework() -> None:
     # In a fresh interpreter: this run has already imported Django for tests/django/.
     code = (
         "import sys, quilletcms, quilletcms.client, quilletcms.aclient, quilletcms.markdown, "
-        "quilletcms.proxy; "
+        "quilletcms.proxy, quilletcms.snapshot, quilletcms.__main__; "
         "print(sorted(m for m in sys.modules if m.split('.')[0] in ('django', 'starlette', "
         "'fastapi')))"
     )

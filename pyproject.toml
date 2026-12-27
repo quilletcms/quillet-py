@@ -35,6 +35,9 @@ dependencies = [
     "nh3>=0.3.8",
 ]
 
+[project.scripts]
+quilletcms = "quilletcms.__main__:main"
+
 [project.urls]
 Repository = "https://github.com/quilletcms/quillet-py"
 Documentation = "https://github.com/quilletcms/quillet-py#readme"

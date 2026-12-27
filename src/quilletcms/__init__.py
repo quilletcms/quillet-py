@@ -37,6 +37,7 @@ from quilletcms._core.tree import WALK_DEPTH
 from quilletcms.aclient import AsyncQuillet
 from quilletcms.client import Quillet
 from quilletcms.markdown import ResolveAssetUrl, heading_slug, heading_slugs, render_markdown
+from quilletcms.snapshot import load_snapshot, write_snapshot
 
 __version__ = "1.0.1"
 
@@ -87,9 +88,11 @@ __all__ = [
     "is_asset",
     "is_ref",
     "load_config",
+    "load_snapshot",
     "render_markdown",
     "signed_url",
     "snapshot_key",
     "srcset",
     "walk_body",
+    "write_snapshot",
 ]

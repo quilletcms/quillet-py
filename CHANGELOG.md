@@ -33,6 +33,17 @@
   relative `snapshot` given in code or in the Django setting is taken from the working
   directory, and an absolute one is used as it is. The Django `QUILLET` setting takes
   `timeout`, `fallback_stale`, `fallback_backoff`, `snapshot` and `on_fallback` by name.
+- `quilletcms snapshot --out <file> [--lake <name>]... [--key <key>]... [--locale <tag>]...`
+  (also `python -m quilletcms snapshot`) writes the file `snapshot` names. It reads each lake
+  and key once per `--locale` (the configured locale when there is none) with the delivery key
+  and the configured `refs`, and needs at least one `--lake` or `--key`. If any read fails it
+  prints the error, writes nothing and exits 1; otherwise it prints
+  `wrote <file> (<n> entries)`. The file is written beside `<file>` and renamed over it, so a
+  reader never sees half of one. It takes the flags of the JavaScript SDK's
+  `quillet-sdk snapshot`, and the same answers give the same bytes.
+- `write_snapshot(client, out=, lakes=, keys=, locales=)` is the command as a function and
+  returns how many entries it wrote. `load_snapshot(path, project=, env=)` returns a snapshot
+  file's entries, refused as the `snapshot` setting refuses it.
 - An error answer whose body the network cuts off is read by its status alone.
 - `httpx` 0.28.1 and later is accepted.
 

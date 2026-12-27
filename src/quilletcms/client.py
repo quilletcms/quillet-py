@@ -118,6 +118,12 @@ class Quillet:
             self._sleep(wait)
             attempt += 1
 
+    def _answer(self, url: str) -> Json:
+        """The body of `url`'s answer as it came, for `write_snapshot`: sent with the
+        delivery key, timeout and retries of every read, never stored, and never answered
+        from a fallback."""
+        return self._read(url, False, lambda raw: raw)
+
     def get(
         self,
         key: str,

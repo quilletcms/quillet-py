@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 - 2026-12-27
+## 1.1.0
 
 - A read times out. `timeout` (seconds, `0` for none) is httpx's timeout for each phase of a
   request. Unset, the `httpx` client the SDK builds gets 10 seconds, and an `http_client`
@@ -22,11 +22,15 @@
   does not exist or cannot be read, is not JSON, is not of format 1, was taken for another
   project or environment, or has no `entries` object is a `ConfigError`, in the JavaScript
   SDK's words.
-- A read answered 401, 403, 404 or 410 is withdrawn: its last good copy is dropped and its
-  snapshot entry is not used until it next answers well. Any answer below 500 ends an outage.
-  Reads with `at` or `preview` never fall back.
+- A read Quillet itself answers 401, 403, 404 or 410 is withdrawn: its last good copy is
+  dropped and its snapshot entry is not used until it next answers well. Quillet's own answer
+  is one whose body is its error envelope, a JSON object with a string `error`. The same status
+  with any other body (an HTML page from a proxy or an ingress in front of Quillet, an empty
+  body, one cut off before it could be read) is raised as ever and withdraws nothing. Any
+  answer below 500 ends an outage. Reads with `at` or `preview` never fall back.
 - `on_fallback` is called with a `FallbackEvent` (`source`, `url`, `error`) for each answer
-  served from a fallback; what it raises is ignored. `client.status()` returns a `Status`
+  served from a fallback; what it raises is ignored. It is called synchronously, by the async
+  client too, so a coroutine function (`async def`) is refused with a `ConfigError`. `client.status()` returns a `Status`
   (`degraded`, `since`, `last_error`).
 - `.quilletrc` takes `timeout` and `fallback: {stale, backoff, snapshot}`, the JavaScript SDK's
   keys; a relative `fallback.snapshot` there is taken from the directory of that file. A

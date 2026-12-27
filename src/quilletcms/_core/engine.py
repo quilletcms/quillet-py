@@ -31,6 +31,7 @@ from quilletcms._core.errors import (
     QuilletError,
     QuilletTimeoutError,
     error_from_response,
+    is_quillet_answer,
 )
 from quilletcms._core.fallback import Fallback, FallbackEvent, Status, read_snapshot
 from quilletcms._core.interpolate import Missing, Vars, apply_vars, interpolate_value
@@ -115,13 +116,18 @@ class Begun:
     entry: CacheEntry | None = None
 
 
+def iso_instant(at: datetime) -> str:
+    """What JavaScript's `toISOString` writes for a timezone-aware `at`: UTC, milliseconds,
+    `Z`."""
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _iso(at: At) -> str | None:
     if not isinstance(at, datetime):
         return at
     if at.utcoffset() is None:
         raise QuilletError("at must be timezone-aware", status=0, code="invalid_at")
-    # What JavaScript's `toISOString` writes: UTC, milliseconds, `Z`.
-    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso_instant(at)
 
 
 def _header(headers: Mapping[str, str], name: str) -> str | None:
@@ -344,7 +350,7 @@ class Engine:
             return shape(copy.deepcopy(entry.body))
         if not 200 <= status < 300:
             error = error_from_response(status, headers, body, self.config.key_secret)
-            return self.failed(read, error, shape)
+            return self.failed(read, error, shape, own=is_quillet_answer(body))
         try:
             parsed: object = json.loads(body)
         except ValueError:
@@ -376,11 +382,16 @@ class Engine:
                 code="invalid_response",
             ) from None
 
-    def failed(self, read: Begun, error: QuilletError, shape: Callable[[Json], T]) -> T:
+    def failed(
+        self, read: Begun, error: QuilletError, shape: Callable[[Json], T], *, own: bool = False
+    ) -> T:
         """The read's fallback, passed through `shape`, when `error` is an outage and the
         read has one; else `error` is raised. An answer below 500 ends an outage, and a 401,
-        403, 404 or 410 withdraws the read from its fallbacks."""
-        served = self._fallback.failed(read.url, error, read.cacheable)
+        403, 404 or 410 withdraws the read from its fallbacks when it is Quillet's own (`own`:
+        its body is Quillet's error envelope, a JSON object with a string `error`). The same
+        status from something in front of Quillet, such as a proxy's HTML page, or with a
+        body that is empty or was cut off, withdraws nothing."""
+        served = self._fallback.failed(read.url, error, read.cacheable, own=own)
         if served is None:
             raise error
         return self._shape(served.body, shape, "An answer kept for this read")

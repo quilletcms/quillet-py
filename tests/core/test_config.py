@@ -646,3 +646,22 @@ def test_a_bad_timeout_or_fallback_keyword_is_a_problem(
     with pytest.raises(ConfigError) as error:
         load_config(cwd=tmp_path, environ=FULL, **settings)
     assert problems(error) == [problem]
+
+
+async def _async_listener(event: object) -> None:
+    pass
+
+
+class _AsyncCallable:
+    async def __call__(self, event: object) -> None:
+        pass
+
+
+@pytest.mark.parametrize("listener", [_async_listener, _AsyncCallable()], ids=["def", "call"])
+def test_a_coroutine_function_as_on_fallback_is_refused(tmp_path: Path, listener: Any) -> None:
+    with pytest.raises(ConfigError) as error:
+        load_config(cwd=tmp_path, environ=FULL, on_fallback=listener)
+    assert problems(error) == [
+        "on_fallback must be a plain function, as it is called synchronously,"
+        " got a coroutine function"
+    ]

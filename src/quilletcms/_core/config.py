@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from quilletcms._core.errors import ConfigError
-from quilletcms._core.fallback import FallbackEvent
+from quilletcms._core.fallback import FallbackEvent, is_number
 
 
 @dataclass(frozen=True)
@@ -58,13 +59,18 @@ class Config:
       does not exist or cannot be read, is not JSON, is not of format 1, was taken for
       another project or environment or has no `entries` object is a `ConfigError`.
     - `on_fallback`: called with a `FallbackEvent` each time a read is answered from a
-      fallback. What it raises is ignored, so a broken listener cannot fail a page.
+      fallback, synchronously, by the async client too, so it must be a plain function: a
+      coroutine function (`async def`) is a `ConfigError`. What it raises is ignored, so a
+      broken listener cannot fail a page.
 
     A read is answered, in order: from a fresh cache entry; inside the back-off window, from
     its fallback; from the network; on an outage, from the last good answer, then from the
     snapshot, else the outage's error is raised. A read with `at` or `preview` never falls
-    back and is never kept. A read answered 401, 403, 404 or 410 is withdrawn: its last good
-    answer is dropped and its snapshot entry is not used until it next answers well.
+    back and is never kept. A read Quillet itself answers 401, 403, 404 or 410 is withdrawn:
+    its last good answer is dropped and its snapshot entry is not used until it next answers
+    well. Quillet's own answer is one whose body is its error envelope, a JSON object with a
+    string `error`; the same status with any other body (a proxy's HTML page, an empty body,
+    one cut off) is raised as ever and withdraws nothing.
     """
 
     api_url: str
@@ -232,13 +238,17 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+def _is_coroutine_function(listener: Callable[..., object]) -> bool:
+    """An `async def` function or method, or an object whose `__call__` is one: calling it
+    only makes a coroutine, which nothing would await."""
+    return inspect.iscoroutinefunction(listener) or inspect.iscoroutinefunction(
+        type(listener).__call__
+    )
 
 
 def _is_seconds(value: object) -> bool:
     """A finite number of zero or more."""
-    return _is_number(value) and math.isfinite(cast(float, value)) and cast(float, value) >= 0
+    return is_number(value) and math.isfinite(cast(float, value)) and cast(float, value) >= 0
 
 
 def load_config(
@@ -405,7 +415,7 @@ def load_config(
     if not (_is_int(final_refs) and 0 <= cast(int, final_refs) <= 5):
         problems.append(f"refs must be an integer from 0 to 5, got {_show(final_refs)}")
     ttl = values["cache_ttl"]
-    if not (_is_number(ttl) and cast(float, ttl) >= 0):
+    if not (is_number(ttl) and cast(float, ttl) >= 0):
         problems.append(f"cache.ttl must be zero or more seconds, got {_show(ttl)}")
     mode = merged_assets["mode"]
     if mode not in ("proxy", "signed"):
@@ -449,6 +459,11 @@ def load_config(
     listener = values.get("on_fallback")
     if listener is not None and not callable(listener):
         problems.append(f"on_fallback must be callable, got {_show(listener)}")
+    elif listener is not None and _is_coroutine_function(listener):
+        problems.append(
+            "on_fallback must be a plain function, as it is called synchronously,"
+            " got a coroutine function"
+        )
 
     if problems:
         raise ConfigError(

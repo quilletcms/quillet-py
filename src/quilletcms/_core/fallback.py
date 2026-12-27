@@ -112,7 +112,7 @@ def read_snapshot(path: str | os.PathLike[str], *, project: str, env: str) -> di
     except ValueError:
         raise _refused(f"The snapshot at {file} is not valid JSON.", file) from None
     form = cast(dict[str, Any], raw).get("format") if isinstance(raw, dict) else None
-    if not (_is_number(form) and form == 1):
+    if not (is_number(form) and form == 1):
         raise _refused(f"The snapshot at {file} is not format 1.", file)
     snapshot = cast(dict[str, Any], raw)
     taken_for = (snapshot.get("project"), snapshot.get("env"))
@@ -126,7 +126,8 @@ def read_snapshot(path: str | os.PathLike[str], *, project: str, env: str) -> di
     return snapshot
 
 
-def _is_number(value: object) -> bool:
+def is_number(value: object) -> bool:
+    """An `int` or a `float`, never a `bool`: JSON's number."""
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
@@ -246,10 +247,16 @@ class Fallback:
                 self._withdrawn.discard(snapshot_key(url))
             self._recover()
 
-    def failed(self, url: str, error: BaseException, cacheable: bool) -> Served | None:
+    def failed(
+        self, url: str, error: BaseException, cacheable: bool, *, own: bool = False
+    ) -> Served | None:
         """A failed read. On an outage, the fallback to answer with (for a cacheable read),
         or `None` to raise. An answer below 500 ends the outage, and a 401, 403, 404 or 410
-        withdraws the read. Anything else changes nothing."""
+        withdraws the read when `own`: the answer is Quillet's own, its body Quillet's error
+        envelope (a JSON object with a string `error`). The same status with any other body
+        (a proxy's HTML page, an empty body, one cut off) withdraws nothing, so a 404 from an
+        ingress at the start of an outage keeps the fallbacks. Anything else changes
+        nothing."""
         found: _Found | None = None
         with self._lock:
             if isinstance(error, QuilletError) and is_outage(error):
@@ -261,7 +268,7 @@ class Fallback:
                 found = self._find(url) if cacheable else None
             elif isinstance(error, QuilletError) and 0 < error.status < 500:
                 self._recover()
-                if error.status in _WITHDRAWN:
+                if own and error.status in _WITHDRAWN:
                     if self._last_good is not None:
                         self._last_good.pop(url, None)
                     key = snapshot_key(url)

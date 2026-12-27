@@ -398,13 +398,13 @@ async def test_a_good_status_with_a_body_that_is_not_json_changes_nothing(
     assert (await run(h.client.get, KEY)).key == DOC["key"]
 
 
-async def test_a_404_with_a_body_cut_off_still_withdraws_the_read(make_client: MakeClient):
+async def test_a_404_with_a_body_cut_off_does_not_withdraw_the_read(make_client: MakeClient):
+    # The envelope cannot be read, so the answer is not known to be Quillet's own.
     h = make_client(sequence(ok(DOC), cut(404), down), fallback_stale=True, fallback_backoff=0)
     await run(h.client.get, KEY)
     with pytest.raises(NotFoundError):
         await run(h.client.get, KEY)
-    with pytest.raises(NetworkError):
-        await run(h.client.get, KEY)
+    assert (await run(h.client.get, KEY)).key == DOC["key"]
 
 
 async def test_a_timeout_on_an_error_body_is_an_outage(make_client: MakeClient):
@@ -621,6 +621,74 @@ async def test_a_withdrawing_answer_sets_the_snapshot_entry_aside(
     # A good answer brings the snapshot entry back.
     await run(h.client.get, KEY)
     assert (await run(h.client.get, KEY)).content["title"] == DOC["content"]["title"]
+
+
+def answer(status: int, **body: Any) -> Step:
+    """An answer of `status` with the raw body `body` (httpx's `text`, `content` or `json`)."""
+    return lambda request: httpx.Response(status, **body)
+
+
+# Bodies that are not Quillet's error envelope, a JSON object with a string `error`: what a
+# proxy or an ingress in front of Quillet answers with.
+NOT_QUILLET = [
+    pytest.param({"text": "<html><body>404 Not Found</body></html>"}, id="html"),
+    pytest.param({"content": b""}, id="empty"),
+    pytest.param({"json": {"error": 404}}, id="error-not-a-string"),
+    pytest.param({"json": {"message": "Not Found"}}, id="no-error"),
+    pytest.param({"json": ["not_found"]}, id="array"),
+]
+
+
+@pytest.mark.parametrize("body", NOT_QUILLET)
+async def test_a_404_that_is_not_quillet_s_own_keeps_the_last_good_copy(
+    make_client: MakeClient, body: dict[str, Any]
+):
+    h = make_client(
+        sequence(ok(DOC), down, answer(404, **body), down),
+        fallback_stale=True,
+        fallback_backoff=0,
+    )
+    await run(h.client.get, KEY)
+    await run(h.client.get, KEY)
+    assert h.client.status().degraded is True
+    with pytest.raises(NotFoundError):
+        await run(h.client.get, KEY)
+    # It still closes the outage, as any answer below 500 does.
+    assert h.client.status() == Status(degraded=False, since=None, last_error=None)
+    assert (await run(h.client.get, KEY)).key == DOC["key"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 410])
+async def test_any_withdrawing_status_that_is_not_quillet_s_own_keeps_the_last_good_copy(
+    make_client: MakeClient, status: int
+):
+    h = make_client(
+        sequence(ok(DOC), answer(status, text="<html>Forbidden</html>"), down),
+        fallback_stale=True,
+        fallback_backoff=0,
+    )
+    await run(h.client.get, KEY)
+    with pytest.raises(QuilletError):
+        await run(h.client.get, KEY)
+    assert (await run(h.client.get, KEY)).key == DOC["key"]
+
+
+async def test_a_404_that_is_not_quillet_s_own_keeps_the_snapshot_entry(
+    make_client: MakeClient, tmp_path: Path
+):
+    snapshot = write_snapshot(tmp_path, {"/content/guides/intro?refs=3": DOC})
+    events: list[FallbackEvent] = []
+    h = make_client(
+        sequence(down, answer(404, text="<html>404 Not Found</html>"), down),
+        snapshot=snapshot,
+        fallback_backoff=0,
+        on_fallback=events.append,
+    )
+    assert (await run(h.client.get, KEY)).key == DOC["key"]
+    with pytest.raises(NotFoundError):
+        await run(h.client.get, KEY)
+    assert (await run(h.client.get, KEY)).key == DOC["key"]
+    assert [e.source for e in events] == ["snapshot", "snapshot"]
 
 
 @pytest.mark.parametrize("status", [400, 422, 429])
@@ -849,7 +917,8 @@ def test_a_snapshot_without_entries_holds_nothing():
     for snapshot in ({"format": 1}, {"format": 1, "entries": []}, {"format": 1, "entries": None}):
         ladder = Fallback(stale=False, backoff=30, snapshot=snapshot, now=lambda: 0.0)
         assert ladder.failed(URL, error, True) is None
-        assert ladder.failed(URL, NotFoundError("gone", status=404, code="not_found"), True) is None
+        gone = NotFoundError("gone", status=404, code="not_found")
+        assert ladder.failed(URL, gone, True, own=True) is None
 
 
 def test_a_snapshot_entry_is_answered_as_a_copy():

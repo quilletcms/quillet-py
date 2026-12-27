@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from quilletcms._core.engine import iso_instant
 from quilletcms._core.errors import ConfigError
 from quilletcms._core.fallback import read_snapshot, snapshot_key
 from quilletcms._core.models import Json
@@ -90,7 +91,7 @@ def write_snapshot(
             "format": 1,
             "project": config.project,
             "env": config.env,
-            "createdAt": _iso(_now()),
+            "createdAt": iso_instant(_now()),
             "entries": {key: _as_javascript(entries[key]) for key in sorted(entries)},
         }
     )
@@ -113,11 +114,6 @@ def _names(names: Sequence[str]) -> Sequence[str]:
     if isinstance(names, str):
         return [names] if names else []
     return names
-
-
-def _iso(at: datetime) -> str:
-    """What JavaScript's `toISOString` writes: UTC, milliseconds, `Z`."""
-    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 # A string JavaScript takes as an array index: `0`, or digits without a leading zero.

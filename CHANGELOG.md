@@ -40,10 +40,14 @@
   prints the error, writes nothing and exits 1; otherwise it prints
   `wrote <file> (<n> entries)`. The file is written beside `<file>` and renamed over it, so a
   reader never sees half of one. It takes the flags of the JavaScript SDK's
-  `quillet-sdk snapshot`, and the same answers give the same bytes.
+  `quillet-sdk snapshot`, and for the JSON the CMS sends the same answers give the same bytes,
+  except that Python and JavaScript write very small and very large fractional numbers
+  differently.
 - `write_snapshot(client, out=, lakes=, keys=, locales=)` is the command as a function and
-  returns how many entries it wrote. `load_snapshot(path, project=, env=)` returns a snapshot
-  file's entries, refused as the `snapshot` setting refuses it.
+  returns how many entries it wrote; a `str` given for `lakes`, `keys` or `locales` is one
+  name. `load_snapshot(path, project=, env=)` returns the whole snapshot (`format`,
+  `project`, `env`, `createdAt` and `entries`), as the JavaScript SDK's `loadSnapshot` does,
+  refused as the `snapshot` setting refuses it.
 - An error answer whose body the network cuts off is read by its status alone.
 - `httpx` 0.28.1 and later is accepted.
 

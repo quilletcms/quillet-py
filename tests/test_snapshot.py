@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -230,9 +230,8 @@ def test_runs_while_the_snapshot_the_config_names_does_not_exist_yet(site: Path)
         json.dumps({**RC, "fallback": {"snapshot": "snap.json", "stale": True}}), encoding="utf-8"
     )
     assert run(site, "--out", "snap.json", "--lake", "site") == 0
-    assert sorted(load_snapshot(site / "snap.json", project="handbook", env="prod")) == [
-        "/lake/site"
-    ]
+    snapshot = load_snapshot(site / "snap.json", project="handbook", env="prod")
+    assert sorted(cast(dict[str, Any], snapshot["entries"])) == ["/lake/site"]
 
 
 def test_python_dash_m_and_the_console_script_are_the_command(site: Path) -> None:
@@ -247,6 +246,28 @@ def test_python_dash_m_and_the_console_script_are_the_command(site: Path) -> Non
     )
     assert done.returncode == 1
     assert done.stderr.startswith("usage: quilletcms snapshot")
+
+
+def test_the_real_entry_point_reads_the_environment_and_the_working_directory(
+    tmp_path: Path,
+) -> None:
+    done = subprocess.run(
+        [sys.executable, "-m", "quilletcms", "snapshot", "--out", "snap.json"]
+        + ["--key", "guides/intro"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if not k.startswith("QUILLET_")},
+    )
+    assert done.returncode == 1
+    assert lines(done.stderr) == [
+        "Quillet configuration is not usable — missing: apiUrl (QUILLET_API_URL), project"
+        " (QUILLET_PROJECT), env (QUILLET_ENV), key.id (QUILLET_KEY_ID), key.secret"
+        " (QUILLET_KEY_SECRET) — set those variables, or put apiUrl, project and env in the"
+        " config file"
+    ]
+    assert done.stdout == ""
+    assert list(tmp_path.iterdir()) == []
 
 
 # --- the writer -----------------------------------------------------------------------------
@@ -340,6 +361,36 @@ def test_orders_and_escapes_an_answer_as_javascript_writes_it(site: Path) -> Non
     assert '"a": "\\ud800 é"' in text
 
 
+def test_takes_a_string_as_one_name_not_a_list_of_letters(site: Path) -> None:
+    recorder = Recorder(answer)
+    with client(site, recorder) as q:
+        count = write_snapshot(
+            q, out=site / "snap.json", lakes="site", keys="guides/intro", locales="uk"
+        )
+    assert count == 2
+    assert [str(c.url) for c in recorder.calls] == [
+        "https://cms.example.com/d/v1/handbook/prod/lake/site?locale=uk",
+        "https://cms.example.com/d/v1/handbook/prod/content/guides/intro?locale=uk&refs=3",
+    ]
+    with client(site, recorder) as q:
+        write_snapshot(q, out=site / "snap.json", lakes="site", keys="", locales="")
+    assert str(recorder.calls[-1].url) == "https://cms.example.com/d/v1/handbook/prod/lake/site"
+    assert len(recorder.calls) == 3
+
+
+def test_writes_an_answer_with_a_key_of_more_digits_than_python_converts(site: Path) -> None:
+    long = "1" * 5000
+    body = json.dumps({"name": "site", "fields": {"b": 1, long: 2, "2": 3}})
+
+    def raw(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "x"})
+
+    with client(site, raw) as q:
+        write_snapshot(q, out=site / "snap.json", lakes=["site"], keys=[], locales=[])
+    text = (site / "snap.json").read_text(encoding="utf-8")
+    assert list(json.loads(text)["entries"]["/lake/site"]["fields"]) == ["2", "b", long]
+
+
 def test_needs_at_least_one_lake_or_key(site: Path) -> None:
     recorder = Recorder(answer)
     with client(site, recorder) as q, pytest.raises(ConfigError) as caught:
@@ -378,8 +429,13 @@ def test_removes_the_temporary_file_when_the_rename_fails(
 # --- the loader -----------------------------------------------------------------------------
 
 
-def test_load_snapshot_reads_the_fixture_s_entries() -> None:
-    entries = load_snapshot(FIXTURES / "snapshot.json", project="handbook", env="prod")
+def test_load_snapshot_returns_the_whole_snapshot() -> None:
+    file = FIXTURES / "snapshot.json"
+    snapshot = load_snapshot(file, project="handbook", env="prod")
+    assert snapshot == json.loads(file.read_text(encoding="utf-8"))
+    assert list(snapshot) == ["format", "project", "env", "createdAt", "entries"]
+    assert snapshot["createdAt"] == "2026-12-26T00:00:00.000Z"
+    entries = cast(dict[str, Any], snapshot["entries"])
     assert sorted(entries) == FOUR
     assert entries["/content/guides/intro?locale=en-US&refs=3"] == DOC
 
